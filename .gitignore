@@ -1,0 +1,60 @@
+# Ignore generated and non-source content by default.
+*
+
+# Keep repository metadata.
+!.gitignore
+
+# Track ESP32 project source-related files only.
+!software_esp32/
+software_esp32/**
+!software_esp32/**/
+
+# Source and build configuration.
+!software_esp32/**/CMakeLists.txt
+!software_esp32/**/*.cmake
+!software_esp32/**/*.c
+!software_esp32/**/*.cc
+!software_esp32/**/*.cpp
+!software_esp32/**/*.cxx
+!software_esp32/**/*.h
+!software_esp32/**/*.hh
+!software_esp32/**/*.hpp
+!software_esp32/**/*.hxx
+!software_esp32/**/*.S
+!software_esp32/**/*.s
+!software_esp32/**/*.ld
+!software_esp32/**/Kconfig
+!software_esp32/**/Kconfig.*
+
+# Scripts, web UI, and configuration used by the ESP32 app.
+!software_esp32/**/*.py
+!software_esp32/**/*.sh
+!software_esp32/**/*.html
+!software_esp32/**/*.css
+!software_esp32/**/*.js
+!software_esp32/**/*.json
+!software_esp32/**/*.csv
+!software_esp32/**/*.cfg
+!software_esp32/**/*.ini
+!software_esp32/**/*.yml
+!software_esp32/**/*.yaml
+!software_esp32/**/sdkconfig
+!software_esp32/**/sdkconfig.*
+!software_esp32/**/dependencies.lock
+!software_esp32/**/.clangd
+
+# Always ignore generated/editor/local files.
+software_esp32/**/build/
+software_esp32/**/.vscode/
+software_esp32/**/.devcontainer/
+software_esp32/**/__pycache__/
+software_esp32/**/*.pyc
+software_esp32/**/*.elf
+software_esp32/**/*.bin
+software_esp32/**/*.map
+software_esp32/**/*.hex
+software_esp32/**/*.uf2
+software_esp32/**/*.o
+software_esp32/**/*.obj
+software_esp32/**/*.a
+software_esp32/**/*.log

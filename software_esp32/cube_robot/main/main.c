@@ -122,6 +122,9 @@ typedef struct{
 } estimate_time;
 static estimate_time g_estimate_time={400, 5000, 300};
 
+// Enable this temporary boot path to test one Emm42_V5.0 RS485 driver.
+#define EMM42_TEMP_VERIFY_AT_BOOT 1
+
 // 估算图像采集翻面时间
 static int update_camera_flip_time(void){
     int time = get_time_motions_str(CAMERA_FLIP_SEQUANCE_1);
@@ -2351,6 +2354,20 @@ void app_main(void)
     bool config_error = false;
     cfg.sta_ssid[0] = '\0';
     cfg.sta_password[0] = '\0';
+#if EMM42_TEMP_VERIFY_AT_BOOT
+    init_pwm();
+    init_rs485();
+    init_gpio();
+    ESP_LOGW(TAG, "EMM42 temp verify mode is enabled at boot");
+    int emm42_verify_result = emm42_temp_verify();
+    ESP_LOGW(TAG, "EMM42 temp verify result=%d", emm42_verify_result);
+    while (true) {
+        gpio_set_level(GPIO_DBG_LED, emm42_verify_result == 0 ? 1 : 0);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        gpio_set_level(GPIO_DBG_LED, 0);
+        vTaskDelay(pdMS_TO_TICKS(emm42_verify_result == 0 ? 800 : 200));
+    }
+#endif
     // --------------------------- 加载储存在FLASH中的参数 ---------------------------
     mount_spiffs();
     if(load_motion_cfg(MOTION_CFG_PATH) != 0){

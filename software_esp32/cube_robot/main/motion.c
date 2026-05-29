@@ -6,6 +6,8 @@
 #include <math.h>
 #include <ctype.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_system.h"
 #include "driver/uart.h"
 #include "driver/gpio.h"
@@ -17,6 +19,15 @@
 #include "compress.h"
 
 static const char *TAG = "motion";
+
+#define EMM42_TEMP_VERIFY_NODE_ID      1
+#define EMM42_TEMP_VERIFY_ACK          0x6B
+#define EMM42_TEMP_VERIFY_READ_POS     0x36
+#define EMM42_TEMP_VERIFY_READ_STATUS  0x3A
+#define EMM42_TEMP_VERIFY_READ_HOME    0x3B
+#define EMM42_TEMP_VERIFY_ENABLE       0xF3
+#define EMM42_TEMP_VERIFY_MOVE_REL     0xFD
+#define EMM42_TEMP_VERIFY_HOME         0x9A
 
 // ----------------------------------- 配置文件解析 -----------------------------------
 // 转速单位转换 RPM -> 编码器计数/控制周期
@@ -648,6 +659,314 @@ void init_rs485(void)
     ESP_ERROR_CHECK(uart_set_mode(uart_num, UART_MODE_RS485_HALF_DUPLEX));
     // Set read timeout of UART TOUT feature
     ESP_ERROR_CHECK(uart_set_rx_timeout(uart_num, RS485_READ_TOUT));
+}
+
+// ----------------------------------- Emm42 temporary verify helpers -----------------------------------
+static void emm42_temp_verify_set_baud(int baud_rate)
+{
+    ESP_ERROR_CHECK(uart_set_baudrate(RS485_UART_PORT, baud_rate));
+    uart_flush(RS485_UART_PORT);
+    ESP_LOGI(TAG, "Emm42 temp verify baud=%d", baud_rate);
+}
+
+static int emm42_temp_verify_read_exact(uint8_t *buffer, size_t expected_len, int timeout_ms)
+{
+    size_t offset = 0;
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+
+    while (offset < expected_len && esp_timer_get_time() < deadline) {
+        int remain_ms = (int)((deadline - esp_timer_get_time()) / 1000);
+        if (remain_ms < 10) {
+            remain_ms = 10;
+        }
+        int n = uart_read_bytes(RS485_UART_PORT,
+                                buffer + offset,
+                                expected_len - offset,
+                                pdMS_TO_TICKS(remain_ms));
+        if (n > 0) {
+            offset += (size_t)n;
+        }
+    }
+
+    return offset == expected_len ? 0 : -1;
+}
+
+static int emm42_temp_verify_txrx(const uint8_t *tx, size_t tx_len,
+                                  uint8_t *rx, size_t rx_len, int timeout_ms)
+{
+    uart_flush(RS485_UART_PORT);
+    int written = uart_write_bytes(RS485_UART_PORT, tx, tx_len);
+    if (written != (int)tx_len) {
+        ESP_LOGE(TAG, "Emm42 temp verify write failed, expect=%d actual=%d", (int)tx_len, written);
+        return -1;
+    }
+    uart_wait_tx_done(RS485_UART_PORT, pdMS_TO_TICKS(100));
+    if (rx_len == 0) {
+        return 0;
+    }
+    return emm42_temp_verify_read_exact(rx, rx_len, timeout_ms);
+}
+
+static void emm42_temp_verify_dump_frame(const char *label, const uint8_t *frame, size_t len)
+{
+    char line[128];
+    int used = snprintf(line, sizeof(line), "%s", label);
+    for (size_t i = 0; i < len && used < (int)sizeof(line) - 4; i++) {
+        used += snprintf(line + used, sizeof(line) - (size_t)used, " %02X", frame[i]);
+    }
+    ESP_LOGI(TAG, "%s", line);
+}
+
+static int emm42_temp_verify_read_status_flag(uint8_t node_id, uint8_t *status_flag)
+{
+    const uint8_t cmd[3] = {node_id, EMM42_TEMP_VERIFY_READ_STATUS, EMM42_TEMP_VERIFY_ACK};
+    uint8_t resp[4];
+    if (emm42_temp_verify_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 120) != 0) {
+        ESP_LOGE(TAG, "Emm42 read status timeout");
+        return -1;
+    }
+    emm42_temp_verify_dump_frame("Emm42 status rx:", resp, sizeof(resp));
+    if (resp[0] != node_id || resp[1] != EMM42_TEMP_VERIFY_READ_STATUS || resp[3] != EMM42_TEMP_VERIFY_ACK) {
+        ESP_LOGE(TAG, "Emm42 status response invalid");
+        return -1;
+    }
+    *status_flag = resp[2];
+    return 0;
+}
+
+static int emm42_temp_verify_read_position(uint8_t node_id, int32_t *position)
+{
+    const uint8_t cmd[3] = {node_id, EMM42_TEMP_VERIFY_READ_POS, EMM42_TEMP_VERIFY_ACK};
+    uint8_t resp[8];
+    if (emm42_temp_verify_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 120) != 0) {
+        ESP_LOGE(TAG, "Emm42 read position timeout");
+        return -1;
+    }
+    emm42_temp_verify_dump_frame("Emm42 position rx:", resp, sizeof(resp));
+    if (resp[0] != node_id || resp[1] != EMM42_TEMP_VERIFY_READ_POS || resp[7] != EMM42_TEMP_VERIFY_ACK) {
+        ESP_LOGE(TAG, "Emm42 position response invalid");
+        return -1;
+    }
+    *position = (int32_t)((uint32_t)resp[3] << 24 |
+                          (uint32_t)resp[4] << 16 |
+                          (uint32_t)resp[5] << 8 |
+                          (uint32_t)resp[6]);
+    if (resp[2] != 0) {
+        *position = -*position;
+    }
+    return 0;
+}
+
+static int emm42_temp_verify_set_enable(uint8_t node_id, bool enable)
+{
+    const uint8_t cmd[6] = {
+        node_id,
+        EMM42_TEMP_VERIFY_ENABLE,
+        0xAB,
+        enable ? 0x01 : 0x00,
+        0x00,
+        EMM42_TEMP_VERIFY_ACK,
+    };
+    uint8_t resp[4];
+    if (emm42_temp_verify_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 120) != 0) {
+        ESP_LOGE(TAG, "Emm42 %s timeout", enable ? "enable" : "disable");
+        return -1;
+    }
+    emm42_temp_verify_dump_frame(enable ? "Emm42 enable rx:" : "Emm42 disable rx:", resp, sizeof(resp));
+    if (resp[0] != node_id || resp[1] != EMM42_TEMP_VERIFY_ENABLE ||
+        resp[2] != 0x02 || resp[3] != EMM42_TEMP_VERIFY_ACK) {
+        ESP_LOGE(TAG, "Emm42 %s response invalid", enable ? "enable" : "disable");
+        return -1;
+    }
+    return 0;
+}
+
+static int emm42_temp_verify_move_relative(uint8_t node_id, bool cw, uint16_t speed,
+                                           uint8_t accel, uint32_t pulses)
+{
+    uint8_t cmd[13] = {
+        node_id,
+        EMM42_TEMP_VERIFY_MOVE_REL,
+        cw ? 0x00 : 0x01,
+        (uint8_t)(speed >> 8),
+        (uint8_t)(speed & 0xFF),
+        accel,
+        (uint8_t)((pulses >> 24) & 0xFF),
+        (uint8_t)((pulses >> 16) & 0xFF),
+        (uint8_t)((pulses >> 8) & 0xFF),
+        (uint8_t)(pulses & 0xFF),
+        0x02,
+        0x00,
+        EMM42_TEMP_VERIFY_ACK,
+    };
+    uint8_t resp[4];
+    if (emm42_temp_verify_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 120) != 0) {
+        ESP_LOGE(TAG, "Emm42 move command timeout");
+        return -1;
+    }
+    emm42_temp_verify_dump_frame("Emm42 move ack:", resp, sizeof(resp));
+    if (resp[0] != node_id || resp[1] != EMM42_TEMP_VERIFY_MOVE_REL ||
+        resp[2] != 0x02 || resp[3] != EMM42_TEMP_VERIFY_ACK) {
+        ESP_LOGE(TAG, "Emm42 move ack invalid");
+        return -1;
+    }
+    return 0;
+}
+
+static int emm42_temp_verify_wait_move_done(uint8_t node_id, int timeout_ms)
+{
+    uint8_t resp[4];
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+
+    while (esp_timer_get_time() < deadline) {
+        if (emm42_temp_verify_read_exact(resp, sizeof(resp), 250) == 0) {
+            emm42_temp_verify_dump_frame("Emm42 async rx:", resp, sizeof(resp));
+            if (resp[0] == node_id && resp[1] == EMM42_TEMP_VERIFY_MOVE_REL &&
+                resp[2] == 0x9F && resp[3] == EMM42_TEMP_VERIFY_ACK) {
+                return 0;
+            }
+        } else {
+            uint8_t status_flag = 0;
+            if (emm42_temp_verify_read_status_flag(node_id, &status_flag) == 0 &&
+                (status_flag & 0x02) != 0) {
+                return 0;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+
+    ESP_LOGE(TAG, "Emm42 wait move done timeout");
+    return -1;
+}
+
+static int emm42_temp_verify_home(uint8_t node_id)
+{
+    const uint8_t cmd[5] = {node_id, EMM42_TEMP_VERIFY_HOME, 0x00, 0x00, EMM42_TEMP_VERIFY_ACK};
+    uint8_t resp[4];
+    if (emm42_temp_verify_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 200) != 0) {
+        ESP_LOGE(TAG, "Emm42 home command timeout");
+        return -1;
+    }
+    emm42_temp_verify_dump_frame("Emm42 home ack:", resp, sizeof(resp));
+    if (resp[0] != node_id || resp[1] != EMM42_TEMP_VERIFY_HOME || resp[3] != EMM42_TEMP_VERIFY_ACK) {
+        ESP_LOGE(TAG, "Emm42 home ack invalid");
+        return -1;
+    }
+    return 0;
+}
+
+static int emm42_temp_verify_wait_home_done(uint8_t node_id, int timeout_ms)
+{
+    const uint8_t cmd[3] = {node_id, EMM42_TEMP_VERIFY_READ_HOME, EMM42_TEMP_VERIFY_ACK};
+    uint8_t resp[4];
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+
+    while (esp_timer_get_time() < deadline) {
+        if (emm42_temp_verify_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) == 0) {
+            emm42_temp_verify_dump_frame("Emm42 home status:", resp, sizeof(resp));
+            if (resp[0] == node_id && resp[1] == EMM42_TEMP_VERIFY_READ_HOME && resp[3] == EMM42_TEMP_VERIFY_ACK) {
+                if (resp[2] == 0x00 || resp[2] == 0x02) {
+                    return 0;
+                }
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    ESP_LOGE(TAG, "Emm42 wait home done timeout");
+    return -1;
+}
+
+static int emm42_temp_verify_try_baud(uint8_t node_id, int baud_rate)
+{
+    uint8_t status_flag = 0;
+    int32_t position = 0;
+
+    emm42_temp_verify_set_baud(baud_rate);
+    vTaskDelay(pdMS_TO_TICKS(30));
+
+    if (emm42_temp_verify_read_status_flag(node_id, &status_flag) != 0) {
+        return -1;
+    }
+    if (emm42_temp_verify_read_position(node_id, &position) != 0) {
+        return -1;
+    }
+
+    ESP_LOGI(TAG, "Emm42 detected at baud=%d status=0x%02X pos=%ld", baud_rate, status_flag, (long)position);
+    return 0;
+}
+
+int emm42_temp_verify(void)
+{
+    static const int baud_candidates[] = {115200, 256000, 512000, 921600, 1000000};
+    const uint8_t node_id = EMM42_TEMP_VERIFY_NODE_ID;
+    const uint16_t move_speed = 120;
+    const uint8_t move_accel = 20;
+    const uint32_t cw_360_pulses = 3200;
+    const uint32_t ccw_90_pulses = 800;
+    uint8_t status_flag = 0;
+    int32_t position = 0;
+    bool detected = false;
+
+    ESP_LOGI(TAG, "========== EMM42 TEMP VERIFY START ==========");
+    ESP_LOGI(TAG, "Expected wiring: RS485 A->A, B->B, optional GND, node id=%d", node_id);
+
+    for (size_t i = 0; i < sizeof(baud_candidates) / sizeof(baud_candidates[0]); i++) {
+        if (emm42_temp_verify_try_baud(node_id, baud_candidates[i]) == 0) {
+            detected = true;
+            break;
+        }
+    }
+    if (!detected) {
+        ESP_LOGE(TAG, "Emm42 not detected on candidate baud rates");
+        return -1;
+    }
+
+    for (int i = 0; i < 10; i++) {
+        if (emm42_temp_verify_read_status_flag(node_id, &status_flag) != 0 ||
+            emm42_temp_verify_read_position(node_id, &position) != 0) {
+            ESP_LOGE(TAG, "Emm42 repeated status read failed at iteration %d", i);
+            return -1;
+        }
+        ESP_LOGI(TAG, "Emm42 sample[%d]: status=0x%02X pos=%ld", i, status_flag, (long)position);
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+
+    if (emm42_temp_verify_set_enable(node_id, true) != 0) {
+        return -1;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    ESP_LOGI(TAG, "Emm42 relative move CW 360deg pulses=%lu", (unsigned long)cw_360_pulses);
+    if (emm42_temp_verify_move_relative(node_id, true, move_speed, move_accel, cw_360_pulses) != 0) {
+        return -1;
+    }
+    if (emm42_temp_verify_wait_move_done(node_id, 8000) != 0) {
+        return -1;
+    }
+    if (emm42_temp_verify_read_position(node_id, &position) != 0) {
+        return -1;
+    }
+    ESP_LOGI(TAG, "Emm42 CW 360deg move done, pos=%ld", (long)position);
+
+    ESP_LOGI(TAG, "Emm42 relative move CCW 90deg pulses=%lu", (unsigned long)ccw_90_pulses);
+    if (emm42_temp_verify_move_relative(node_id, false, move_speed, move_accel, ccw_90_pulses) != 0) {
+        return -1;
+    }
+    if (emm42_temp_verify_wait_move_done(node_id, 8000) != 0) {
+        return -1;
+    }
+    if (emm42_temp_verify_read_position(node_id, &position) != 0) {
+        return -1;
+    }
+    ESP_LOGI(TAG, "Emm42 CCW 90deg move done, pos=%ld", (long)position);
+
+    if (emm42_temp_verify_set_enable(node_id, false) != 0) {
+        return -1;
+    }
+
+    ESP_LOGI(TAG, "========== EMM42 TEMP VERIFY PASS ==========");
+    return 0;
 }
 
 // CRC8计算

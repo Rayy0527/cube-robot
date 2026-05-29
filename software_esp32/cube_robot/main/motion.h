@@ -90,3 +90,4 @@ int motion_self_test(void);
 int motion_reset_all(void);
 int get_time_motions_str(const char *actions);
 int32_t *get_g_angle(void);
+int emm42_temp_verify(void);

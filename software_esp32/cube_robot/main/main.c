@@ -112,9 +112,11 @@ static atomic_bool g_flip_completed = ATOMIC_VAR_INIT(false); // 完成魔方翻
 static atomic_bool g_motor_enable = ATOMIC_VAR_INIT(false);// 点击开启标志位
 static atomic_bool g_motor_error = ATOMIC_VAR_INIT(false);// 电机错误标志位
 static atomic_bool g_restore = ATOMIC_VAR_INIT(false); // 手动触发魔方还原
+static atomic_int g_manual_recognition_request = ATOMIC_VAR_INIT(0);
 static atomic_int g_camera_state = ATOMIC_VAR_INIT(0);
 static atomic_int g_time_cost_us = ATOMIC_VAR_INIT(0);
 static char g_motion_sequence[MOTION_SEQUENCE_LEN] = {0}; // 运动控制字符串，1KB
+static char g_manual_solution[SCRAMBLE_SEQUENCE_LEN] = "";
 typedef struct{
     int camera_flip; // 翻面耗时
     int motion_sequence;// 还原耗时
@@ -1262,6 +1264,8 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
             }
             strcat(response, ",");
             strcat(response, g_cube_str);
+            strcat(response, ";solution:");
+            strcat(response, g_manual_solution);
             
             httpd_ws_frame_t ws_pkt_resp = {
                 .payload = (uint8_t *)response,
@@ -1297,6 +1301,21 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
                atomic_load(&g_camera_state) == STATE_DETECTING){
                 atomic_store(&g_restore, true);
             }
+        }
+        else if (strncmp((char *)ws_pkt.payload, "manual_capture:", 15) == 0) {
+            int face_group = atoi((char *)ws_pkt.payload + 15);
+            if (face_group >= 1 && face_group <= 3) {
+                atomic_store(&g_manual_recognition_request, face_group);
+            }
+        }
+        else if (strcmp((char *)ws_pkt.payload, "manual_detect") == 0) {
+            atomic_store(&g_manual_recognition_request, 4);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "manual_solve") == 0) {
+            atomic_store(&g_manual_recognition_request, 6);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "manual_clear") == 0) {
+            atomic_store(&g_manual_recognition_request, 5);
         }
         else if (strncmp((char *)ws_pkt.payload, "scramble:", 9) == 0) {
             char *sequence = (char *)ws_pkt.payload + 9;
@@ -2056,7 +2075,38 @@ static void camera_task(void *arg)
             xQueueSend(jpeg_queue, &jpg_bug, 0);
         }
         // 如果没有开启电机控制，不进行图像处理
-        if(atomic_load(&g_motor_enable) != true){
+        int manual_request = atomic_load(&g_manual_recognition_request);
+        if (manual_request == 5) {
+            atomic_store(&g_manual_recognition_request, 0);
+            memset(g_color_data, 0, sizeof(g_color_data));
+            for(int i=0; i<54; i++){
+                g_cube_str[i] = '?';
+            }
+            g_cube_str[54] = '\0';
+            g_manual_solution[0] = '\0';
+            ESP_LOGI(TAG, "Manual cube recognition data cleared");
+        }
+        if (manual_request == 6) {
+            atomic_store(&g_manual_recognition_request, 0);
+            Search *search = malloc(sizeof(Search));
+            if(search == NULL){
+                ESP_LOGE(TAG, "Manual solve failed: out of memory");
+                g_manual_solution[0] = '\0';
+            }else{
+                memset(search, 0, sizeof(Search));
+                int length = SearchSolution(search, g_manual_solution, g_cube_str, 22, 500, 1);
+                free(search);
+                if(length >= 0){
+                    ESP_LOGI(TAG, "Manual solve formula: %s (length=%d)", g_manual_solution, length);
+                }else{
+                    ESP_LOGE(TAG, "Manual solve failed, code=%d, cube=%s", length, g_cube_str);
+                    snprintf(g_manual_solution, sizeof(g_manual_solution), "ERROR:%d", length);
+                }
+            }
+            esp_camera_fb_return(fb);
+            continue;
+        }
+        if(atomic_load(&g_motor_enable) != true && (manual_request < 1 || manual_request > 4)){
             esp_camera_fb_return(fb);
             continue;
         }
@@ -2069,6 +2119,25 @@ static void camera_task(void *arg)
         esp_camera_fb_return(fb);
         if(ret != JPEG_ERR_OK){
             ESP_LOGE(TAG, "jpeg_decode_one_frame failed, error code = %d", ret);
+            continue;
+        }
+        manual_request = atomic_exchange(&g_manual_recognition_request, 0);
+        if(manual_request >= 1 && manual_request <= 3){
+            cube_face_t face = (manual_request == 1) ? FACE_1 :
+                               (manual_request == 2) ? FACE_2 : FACE_3;
+            get_color(rgb565_out_buf, width, height, color_data_current);
+            update_g_color_data(face, color_data_current);
+            ESP_LOGI(TAG, "Manual captured cube color group %d", manual_request);
+            continue;
+        }else if(manual_request == 4){
+            char white_green_pos[3];
+            if(color_detect(g_color_data, g_cube_str, white_green_pos) == 0){
+                ESP_LOGI(TAG, "Manual cube recognition result: %s, white center=%c, green center=%c",
+                         g_cube_str, white_green_pos[0], white_green_pos[1]);
+                g_manual_solution[0] = '\0';
+            }else{
+                ESP_LOGE(TAG, "Manual cube recognition failed");
+            }
             continue;
         }
         if(state == STATE_INIT){

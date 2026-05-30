@@ -528,6 +528,29 @@
                 </div>
             </div>
             
+            <div class="control-group">
+                <div class="control-header">
+                    <span>🔍</span> 魔方状态识别测试
+                </div>
+                <p style="color: var(--dark); margin-bottom: 8px; font-size: 0.85rem;">
+                    手动摆放魔方的三个识别视角，依次点击采集。最后点击“识别状态”，只更新颜色和魔方状态，不执行电机动作。
+                </p>
+                <div class="button-grid">
+                    <button id="captureFace1" class="btn"><span>1</span> 采集第1组</button>
+                    <button id="captureFace2" class="btn"><span>2</span> 采集第2组</button>
+                    <button id="captureFace3" class="btn"><span>3</span> 采集第3组</button>
+                    <button id="manualDetect" class="btn"><span>🔍</span> 识别状态</button>
+                    <button id="manualSolve" class="btn"><span>🧩</span> 求解公式</button>
+                    <button id="manualClear" class="btn"><span>🧹</span> 清空识别</button>
+                </div>
+                <div style="margin-top: 8px;">
+                    <div class="status-label">状态字符串：</div>
+                    <div class="status-value" id="cubeStringDisplay">?</div>
+                    <div class="status-label" style="margin-top: 6px;">复原公式：</div>
+                    <div class="status-value" id="solutionDisplay">?</div>
+                </div>
+            </div>
+
             <div class="video-container">
                 <div class="video-wrapper">
                     <img id="videoStream" src="" alt="实时视频流加载中...">
@@ -931,10 +954,14 @@
                 document.getElementById('angleDisplay').textContent = angles;
                 
                 const colorsStart = data.indexOf('colors:') + 7;
-                const colorsPart = data.substring(colorsStart);
+                const solutionStart = data.indexOf(';solution:', colorsStart);
+                const colorsPart = solutionStart >= 0 ? data.substring(colorsStart, solutionStart) : data.substring(colorsStart);
+                const solutionText = solutionStart >= 0 ? data.substring(solutionStart + 10) : '';
                 const colorCodes = colorsPart.substring(colorsPart.length - 54);
                 const hsvStr = colorsPart.substring(0, colorsPart.length - 54);
                 const hsvValues = hsvStr.split(',');
+                document.getElementById('cubeStringDisplay').textContent = colorCodes;
+                document.getElementById('solutionDisplay').textContent = solutionText || '?';
                 
                 if (hsvValues.length >= 162) {
                     for (let i = 0; i < 54; i++) {
@@ -1093,6 +1120,24 @@
             });
             document.getElementById('restore').addEventListener('click', function() {
                 if(isConnected) websocket.send('restore');
+            });
+            document.getElementById('captureFace1').addEventListener('click', function() {
+                if(isConnected) websocket.send('manual_capture:1');
+            });
+            document.getElementById('captureFace2').addEventListener('click', function() {
+                if(isConnected) websocket.send('manual_capture:2');
+            });
+            document.getElementById('captureFace3').addEventListener('click', function() {
+                if(isConnected) websocket.send('manual_capture:3');
+            });
+            document.getElementById('manualDetect').addEventListener('click', function() {
+                if(isConnected) websocket.send('manual_detect');
+            });
+            document.getElementById('manualSolve').addEventListener('click', function() {
+                if(isConnected) websocket.send('manual_solve');
+            });
+            document.getElementById('manualClear').addEventListener('click', function() {
+                if(isConnected) websocket.send('manual_clear');
             });
             const cubeLayoutContainer = document.querySelector('.cube-layout-container');
             cubeLayoutContainer.addEventListener('contextmenu', function(e) {

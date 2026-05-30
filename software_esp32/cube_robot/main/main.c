@@ -2008,7 +2008,9 @@ static void camera_task(void *arg)
     // 初始化摄像头
     ESP_LOGI(TAG, "INIT_CAMERA");
     if(ESP_OK != init_camera(true, ae_level)) {
-        return;
+        atomic_store(&g_camera_state, STATE_INIT);
+        ESP_LOGE(TAG, "Camera task stopped because camera initialization failed");
+        vTaskDelete(NULL);
     } 
     // 安装 USB Serial JTAG 驱动
     usb_serial_jtag_driver_config_t config = {

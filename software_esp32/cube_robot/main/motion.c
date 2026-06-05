@@ -32,7 +32,7 @@ static const char *TAG = "motion";
 #define EMM42_SINGLE_JOG_MIN_DELTA 200
 #define EMM42_SYNC_TEST_PULSES 40
 #define EMM42_SYNC_TEST_MIN_DELTA 100
-#define EMM42_STEP06_FINGER_PULSES 20
+#define EMM42_STEP06_FINGER_PULSES 30
 #define EMM42_STEP06_FINGER_MIN_DELTA 80
 
 static const float EMM42_ENCODER_PER_CMD_PULSE = 20.48f;
@@ -1130,7 +1130,6 @@ static int emm42_test_finger_limited_move(bool clamp)
     const int32_t zeros[2] = {mc.finger_zero[0], mc.finger_zero[1]};
     int32_t before[2] = {0};
     int32_t after[2] = {0};
-    int32_t requested_delta[2] = {0};
     bool any_motion = false;
 
     ESP_LOGW(TAG, "========== EMM42 STEP 06 %s FINGER TEST START ==========",
@@ -1153,53 +1152,48 @@ static int emm42_test_finger_limited_move(bool clamp)
 
         int32_t full_delta = zeros[i] + target_offset - before[i];
         if (abs(full_delta) <= EMM42_STEP06_FINGER_MIN_DELTA) {
+            after[i] = before[i];
             ESP_LOGI(TAG, "Emm42 finger node=%d already near %s target. pos=%ld delta=%ld",
                      nodes[i], clamp ? "clamp" : "release",
                      (long)before[i], (long)full_delta);
             continue;
         }
 
-        if (full_delta > max_delta) {
-            requested_delta[i] = max_delta;
-        } else if (full_delta < -max_delta) {
-            requested_delta[i] = -max_delta;
-        } else {
-            requested_delta[i] = full_delta;
+        int32_t requested_delta = full_delta;
+        if (requested_delta > max_delta) {
+            requested_delta = max_delta;
+        } else if (requested_delta < -max_delta) {
+            requested_delta = -max_delta;
         }
 
-        uint32_t pulses = emm42_encoder_delta_to_cmd_pulses(requested_delta[i]);
-        if (emm42_move_relative(nodes[i], requested_delta[i] > 0,
-                                EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL,
-                                pulses, false) != 0) {
-            emm42_test_disable_all();
-            return -1;
+        uint32_t pulses = emm42_encoder_delta_to_cmd_pulses(requested_delta);
+        bool move_ack_ok = emm42_move_relative(nodes[i], requested_delta > 0,
+                                               EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL,
+                                               pulses, false) == 0;
+        if (!move_ack_ok) {
+            ESP_LOGW(TAG, "Emm42 finger node=%d move ack missing, verifying by position readback",
+                     nodes[i]);
         }
         any_motion = true;
-        ESP_LOGI(TAG, "Emm42 finger node=%d move delta=%ld pulses=%lu",
-                 nodes[i], (long)requested_delta[i], (unsigned long)pulses);
-        vTaskDelay(pdMS_TO_TICKS(900));
-    }
+        ESP_LOGI(TAG, "Emm42 finger node=%d move delta=%ld pulses=%lu ack=%s",
+                 nodes[i], (long)requested_delta, (unsigned long)pulses,
+                 move_ack_ok ? "ok" : "missed");
 
-    if (!any_motion) {
-        ESP_LOGW(TAG, "Emm42 step 06 %s skipped: both fingers are already near target.",
-                 clamp ? "clamp" : "release");
-    }
-
-    for (int i = 0; i < 2; i++) {
+        vTaskDelay(pdMS_TO_TICKS(1200));
         if (emm42_read_position_retry(nodes[i], &after[i], 5) != 0) {
             emm42_test_disable_all();
             return -1;
         }
         int32_t actual_delta = after[i] - before[i];
-        if (requested_delta[i] > 0 && actual_delta <= EMM42_STEP06_FINGER_MIN_DELTA) {
+        if (requested_delta > 0 && actual_delta <= EMM42_STEP06_FINGER_MIN_DELTA) {
             ESP_LOGE(TAG, "Emm42 finger node=%d delta invalid: requested=%ld actual=%ld",
-                     nodes[i], (long)requested_delta[i], (long)actual_delta);
+                     nodes[i], (long)requested_delta, (long)actual_delta);
             emm42_test_disable_all();
             return -1;
         }
-        if (requested_delta[i] < 0 && actual_delta >= -EMM42_STEP06_FINGER_MIN_DELTA) {
+        if (requested_delta < 0 && actual_delta >= -EMM42_STEP06_FINGER_MIN_DELTA) {
             ESP_LOGE(TAG, "Emm42 finger node=%d delta invalid: requested=%ld actual=%ld",
-                     nodes[i], (long)requested_delta[i], (long)actual_delta);
+                     nodes[i], (long)requested_delta, (long)actual_delta);
             emm42_test_disable_all();
             return -1;
         }
@@ -1207,6 +1201,11 @@ static int emm42_test_finger_limited_move(bool clamp)
         ESP_LOGW(TAG, "Emm42 finger node=%d before=%ld after=%ld delta=%ld target_offset=%ld",
                  nodes[i], (long)before[i], (long)after[i],
                  (long)actual_delta, (long)target_offset);
+    }
+
+    if (!any_motion) {
+        ESP_LOGW(TAG, "Emm42 step 06 %s skipped: both fingers are already near target.",
+                 clamp ? "clamp" : "release");
     }
 
     mc.finger_offset[0] = after[0] - mc.finger_zero[0];

@@ -32,10 +32,16 @@ static const char *TAG = "motion";
 #define EMM42_SINGLE_JOG_MIN_DELTA 200
 #define EMM42_SYNC_TEST_PULSES 40
 #define EMM42_SYNC_TEST_MIN_DELTA 100
-#define EMM42_STEP06_FINGER_PULSES 80
+#define EMM42_STEP06_FINGER_PULSES 120
+#define EMM42_STEP06_FINGER_SPEED 20
+#define EMM42_STEP06_FINGER_ACCEL 4
 #define EMM42_STEP06_FINGER_MIN_DELTA 80
 #define EMM42_STEP06_RETRY_COUNT 2
 #define EMM42_STEP06_SETTLE_MS 1400
+#define EMM42_BUS_GAP_MS 12
+#define EMM42_READ_TIMEOUT_MS 250
+#define EMM42_MOVE_TIMEOUT_MS 500
+#define EMM42_CLAMP_DETECT_ERROR_MM 3.0f
 
 static const float EMM42_ENCODER_PER_CMD_PULSE = 20.48f;
 
@@ -676,6 +682,7 @@ void init_rs485(void)
 static int32_t g_emm42_target_pos[4] = {0};
 static bool g_emm42_target_valid[4] = {false};
 static bool g_emm42_enabled[4] = {false};
+static int64_t g_emm42_last_bus_use_us = 0;
 
 static int emm42_read_exact(uint8_t *buffer, size_t expected_len, int timeout_ms)
 {
@@ -701,6 +708,12 @@ static int emm42_read_exact(uint8_t *buffer, size_t expected_len, int timeout_ms
 
 static int emm42_txrx(const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len, int timeout_ms)
 {
+    int64_t now = esp_timer_get_time();
+    int64_t bus_ready_us = g_emm42_last_bus_use_us + (int64_t)EMM42_BUS_GAP_MS * 1000;
+    if (now < bus_ready_us) {
+        vTaskDelay(pdMS_TO_TICKS((int)((bus_ready_us - now + 999) / 1000)));
+    }
+
     uart_flush(RS485_UART_PORT);
     int written = uart_write_bytes(RS485_UART_PORT, tx, tx_len);
     if (written != (int)tx_len) {
@@ -709,16 +722,19 @@ static int emm42_txrx(const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_l
     }
     uart_wait_tx_done(RS485_UART_PORT, pdMS_TO_TICKS(100));
     if (rx_len == 0) {
+        g_emm42_last_bus_use_us = esp_timer_get_time();
         return 0;
     }
-    return emm42_read_exact(rx, rx_len, timeout_ms);
+    int result = emm42_read_exact(rx, rx_len, timeout_ms);
+    g_emm42_last_bus_use_us = esp_timer_get_time();
+    return result;
 }
 
 static int emm42_read_status_flag(uint8_t node_id, uint8_t *status_flag)
 {
     const uint8_t cmd[3] = {node_id, EMM42_READ_STATUS, EMM42_ACK};
     uint8_t resp[4];
-    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), EMM42_READ_TIMEOUT_MS) != 0) {
         ESP_LOGE(TAG, "Emm42 node %d read status timeout", node_id);
         return -1;
     }
@@ -735,7 +751,7 @@ static int emm42_read_position(uint8_t node_id, int32_t *position)
 {
     const uint8_t cmd[3] = {node_id, EMM42_READ_POS, EMM42_ACK};
     uint8_t resp[8];
-    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), EMM42_READ_TIMEOUT_MS) != 0) {
         ESP_LOGE(TAG, "Emm42 node %d read position timeout", node_id);
         return -1;
     }
@@ -777,7 +793,7 @@ static int emm42_set_enable(uint8_t node_id, bool enable)
         EMM42_ACK,
     };
     uint8_t resp[4];
-    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), EMM42_READ_TIMEOUT_MS) != 0) {
         ESP_LOGE(TAG, "Emm42 node %d %s timeout", node_id, enable ? "enable" : "disable");
         return -1;
     }
@@ -823,12 +839,13 @@ static int emm42_move_relative(uint8_t node_id, bool cw, uint16_t speed,
         EMM42_ACK,
     };
     uint8_t resp[4];
-    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 300) != 0) {
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), EMM42_MOVE_TIMEOUT_MS) != 0) {
         ESP_LOGE(TAG, "Emm42 node %d move command timeout", node_id);
         return -1;
     }
     if (resp[0] != node_id || resp[1] != EMM42_MOVE_REL || resp[2] != 0x02 || resp[3] != EMM42_ACK) {
-        ESP_LOGE(TAG, "Emm42 node %d move ack invalid", node_id);
+        ESP_LOGE(TAG, "Emm42 node %d move ack invalid: %02X %02X %02X %02X",
+                 node_id, resp[0], resp[1], resp[2], resp[3]);
         return -1;
     }
     return 0;
@@ -854,7 +871,7 @@ static int emm42_wait_idle(uint8_t node_id, int timeout_ms)
 static int emm42_sync_start(void)
 {
     const uint8_t cmd[4] = {0x00, EMM42_SYNC, 0x66, EMM42_ACK};
-    if (emm42_txrx(cmd, sizeof(cmd), NULL, 0, 150) != 0) {
+    if (emm42_txrx(cmd, sizeof(cmd), NULL, 0, EMM42_READ_TIMEOUT_MS) != 0) {
         ESP_LOGE(TAG, "Emm42 sync trigger write failed");
         return -1;
     }
@@ -1126,17 +1143,15 @@ static int emm42_test_finger_limited_move(bool clamp)
         return -1;
     }
 
-    const int32_t target_offset = clamp ? mcfg.finger_clamp : mcfg.finger_init;
     const int32_t max_delta = (int32_t)lroundf(EMM42_STEP06_FINGER_PULSES * EMM42_ENCODER_PER_CMD_PULSE);
     const uint8_t nodes[2] = {1, 3};
-    const int32_t zeros[2] = {mc.finger_zero[0], mc.finger_zero[1]};
     int32_t before[2] = {0};
     int32_t after[2] = {0};
     bool any_motion = false;
 
     ESP_LOGW(TAG, "========== EMM42 STEP 06 %s FINGER TEST START ==========",
              clamp ? "CLAMP" : "RELEASE");
-    ESP_LOGW(TAG, "Finger test is limited to %d command pulses per click.", EMM42_STEP06_FINGER_PULSES);
+    ESP_LOGW(TAG, "Finger test uses %d command pulses per click.", EMM42_STEP06_FINGER_PULSES);
 
     for (int i = 0; i < 2; i++) {
         if (emm42_set_enable_retry(nodes[i], true, 3) != 0) {
@@ -1152,28 +1167,13 @@ static int emm42_test_finger_limited_move(bool clamp)
             return -1;
         }
 
-        int32_t full_delta = zeros[i] + target_offset - before[i];
-        if (abs(full_delta) <= EMM42_STEP06_FINGER_MIN_DELTA) {
-            after[i] = before[i];
-            ESP_LOGI(TAG, "Emm42 finger node=%d already near %s target. pos=%ld delta=%ld",
-                     nodes[i], clamp ? "clamp" : "release",
-                     (long)before[i], (long)full_delta);
-            continue;
-        }
-
-        int32_t requested_delta = full_delta;
-        if (requested_delta > max_delta) {
-            requested_delta = max_delta;
-        } else if (requested_delta < -max_delta) {
-            requested_delta = -max_delta;
-        }
-
+        int32_t requested_delta = clamp ? -max_delta : max_delta;
         any_motion = true;
         bool moved_ok = false;
         for (int attempt = 1; attempt <= EMM42_STEP06_RETRY_COUNT; attempt++) {
             uint32_t pulses = emm42_encoder_delta_to_cmd_pulses(requested_delta);
             bool move_ack_ok = emm42_move_relative(nodes[i], requested_delta > 0,
-                                                   EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL,
+                                                   EMM42_STEP06_FINGER_SPEED, EMM42_STEP06_FINGER_ACCEL,
                                                    pulses, false) == 0;
             if (!move_ack_ok) {
                 ESP_LOGW(TAG, "Emm42 finger node=%d move ack missing on attempt %d, verifying by position readback",
@@ -1212,9 +1212,9 @@ static int emm42_test_finger_limited_move(bool clamp)
             return -1;
         }
         g_angles[nodes[i] - 1] = after[i];
-        ESP_LOGW(TAG, "Emm42 finger node=%d before=%ld after=%ld delta=%ld target_offset=%ld",
+        ESP_LOGW(TAG, "Emm42 finger node=%d before=%ld after=%ld delta=%ld mode=%s",
                  nodes[i], (long)before[i], (long)after[i],
-                 (long)actual_delta, (long)target_offset);
+                 (long)actual_delta, clamp ? "clamp" : "release");
     }
 
     if (!any_motion) {
@@ -1222,8 +1222,8 @@ static int emm42_test_finger_limited_move(bool clamp)
                  clamp ? "clamp" : "release");
     }
 
-    mc.finger_offset[0] = after[0] - mc.finger_zero[0];
-    mc.finger_offset[1] = after[1] - mc.finger_zero[1];
+    mc.finger_offset[0] += after[0] - before[0];
+    mc.finger_offset[1] += after[1] - before[1];
     ESP_LOGW(TAG, "========== EMM42 STEP 06 %s FINGER TEST PASS ==========",
              clamp ? "CLAMP" : "RELEASE");
     return 0;
@@ -2286,15 +2286,19 @@ int two_finger_clamp(void)
 {
     int error;
     int ret = move_two_finger_raw(mcfg.finger_clamp, &error, mcfg.clamp_current);
+    const int clamp_detect_error = (int)(EMM42_CLAMP_DETECT_ERROR_MM * FINGER_FACTOR);
 #if EMM42_TEST_ENABLED
-    if (ret == 0) {
-        ESP_LOGW(TAG, "Emm42 clamp finished; clamp force must be limited by driver current settings.");
+    if (ret == 0 && error > clamp_detect_error) {
+        ESP_LOGW(TAG, "Emm42 clamp detected object, error=%.1fmm threshold=%.1fmm.",
+                 error / FINGER_FACTOR, EMM42_CLAMP_DETECT_ERROR_MM);
         return 0;
     }
+    ESP_LOGE(TAG, "Emm42 clamp did not detect object, error=%.1fmm threshold=%.1fmm.",
+             error / FINGER_FACTOR, EMM42_CLAMP_DETECT_ERROR_MM);
     return -1;
 #endif
     // 通过测量误差的值，检测有没有夹住魔方
-    if(ret == 0 && error > (int)(0.5f * FINGER_FACTOR)){
+    if(ret == 0 && error > clamp_detect_error){
         return 0;
     }else{
         // TODO 添加魔方夹紧检测，返回-1

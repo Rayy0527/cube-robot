@@ -32,6 +32,8 @@ static const char *TAG = "motion";
 #define EMM42_SINGLE_JOG_MIN_DELTA 200
 #define EMM42_SYNC_TEST_PULSES 40
 #define EMM42_SYNC_TEST_MIN_DELTA 100
+#define EMM42_STEP06_FINGER_PULSES 20
+#define EMM42_STEP06_FINGER_MIN_DELTA 80
 
 static const float EMM42_ENCODER_PER_CMD_PULSE = 20.48f;
 
@@ -1113,6 +1115,115 @@ int emm42_test_broadcast_sync(void)
     emm42_test_disable_all();
     ESP_LOGW(TAG, "========== EMM42 STEP 05 BROADCAST SYNC PASS ==========");
     return 0;
+}
+
+static int emm42_test_finger_limited_move(bool clamp)
+{
+    if (!mc.init) {
+        ESP_LOGE(TAG, "Emm42 step 06 needs soft zero first. Click home before finger test.");
+        return -1;
+    }
+
+    const int32_t target_offset = clamp ? mcfg.finger_clamp : mcfg.finger_init;
+    const int32_t max_delta = (int32_t)lroundf(EMM42_STEP06_FINGER_PULSES * EMM42_ENCODER_PER_CMD_PULSE);
+    const uint8_t nodes[2] = {1, 3};
+    const int32_t zeros[2] = {mc.finger_zero[0], mc.finger_zero[1]};
+    int32_t before[2] = {0};
+    int32_t after[2] = {0};
+    int32_t requested_delta[2] = {0};
+    bool any_motion = false;
+
+    ESP_LOGW(TAG, "========== EMM42 STEP 06 %s FINGER TEST START ==========",
+             clamp ? "CLAMP" : "RELEASE");
+    ESP_LOGW(TAG, "Finger test is limited to %d command pulses per click.", EMM42_STEP06_FINGER_PULSES);
+
+    for (int i = 0; i < 2; i++) {
+        if (emm42_set_enable_retry(nodes[i], true, 3) != 0) {
+            emm42_test_disable_all();
+            return -1;
+        }
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+
+    for (int i = 0; i < 2; i++) {
+        if (emm42_read_position_retry(nodes[i], &before[i], 5) != 0) {
+            emm42_test_disable_all();
+            return -1;
+        }
+
+        int32_t full_delta = zeros[i] + target_offset - before[i];
+        if (abs(full_delta) <= EMM42_STEP06_FINGER_MIN_DELTA) {
+            ESP_LOGI(TAG, "Emm42 finger node=%d already near %s target. pos=%ld delta=%ld",
+                     nodes[i], clamp ? "clamp" : "release",
+                     (long)before[i], (long)full_delta);
+            continue;
+        }
+
+        if (full_delta > max_delta) {
+            requested_delta[i] = max_delta;
+        } else if (full_delta < -max_delta) {
+            requested_delta[i] = -max_delta;
+        } else {
+            requested_delta[i] = full_delta;
+        }
+
+        uint32_t pulses = emm42_encoder_delta_to_cmd_pulses(requested_delta[i]);
+        if (emm42_move_relative(nodes[i], requested_delta[i] > 0,
+                                EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL,
+                                pulses, false) != 0) {
+            emm42_test_disable_all();
+            return -1;
+        }
+        any_motion = true;
+        ESP_LOGI(TAG, "Emm42 finger node=%d move delta=%ld pulses=%lu",
+                 nodes[i], (long)requested_delta[i], (unsigned long)pulses);
+        vTaskDelay(pdMS_TO_TICKS(900));
+    }
+
+    if (!any_motion) {
+        ESP_LOGW(TAG, "Emm42 step 06 %s skipped: both fingers are already near target.",
+                 clamp ? "clamp" : "release");
+    }
+
+    for (int i = 0; i < 2; i++) {
+        if (emm42_read_position_retry(nodes[i], &after[i], 5) != 0) {
+            emm42_test_disable_all();
+            return -1;
+        }
+        int32_t actual_delta = after[i] - before[i];
+        if (requested_delta[i] > 0 && actual_delta <= EMM42_STEP06_FINGER_MIN_DELTA) {
+            ESP_LOGE(TAG, "Emm42 finger node=%d delta invalid: requested=%ld actual=%ld",
+                     nodes[i], (long)requested_delta[i], (long)actual_delta);
+            emm42_test_disable_all();
+            return -1;
+        }
+        if (requested_delta[i] < 0 && actual_delta >= -EMM42_STEP06_FINGER_MIN_DELTA) {
+            ESP_LOGE(TAG, "Emm42 finger node=%d delta invalid: requested=%ld actual=%ld",
+                     nodes[i], (long)requested_delta[i], (long)actual_delta);
+            emm42_test_disable_all();
+            return -1;
+        }
+        g_angles[nodes[i] - 1] = after[i];
+        ESP_LOGW(TAG, "Emm42 finger node=%d before=%ld after=%ld delta=%ld target_offset=%ld",
+                 nodes[i], (long)before[i], (long)after[i],
+                 (long)actual_delta, (long)target_offset);
+    }
+
+    mc.finger_offset[0] = after[0] - mc.finger_zero[0];
+    mc.finger_offset[1] = after[1] - mc.finger_zero[1];
+    ESP_LOGW(TAG, "========== EMM42 STEP 06 %s FINGER TEST PASS ==========",
+             clamp ? "CLAMP" : "RELEASE");
+    return 0;
+}
+
+int emm42_test_finger_release(void)
+{
+    return emm42_test_finger_limited_move(false);
+}
+
+int emm42_test_finger_clamp(void)
+{
+    return emm42_test_finger_limited_move(true);
 }
 #endif
 

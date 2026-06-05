@@ -1501,9 +1501,9 @@ void motion_task(void *arg)
                 emm42_test_disable_all();
             }
         } else if (cmd == CMD_RELEASE_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
-            two_finger_init();
+            emm42_test_finger_release();
         } else if (cmd == CMD_CLAMP_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
-            two_finger_clamp();
+            emm42_test_finger_clamp();
         } else if (cmd == CMD_DISABLE_ALL) {
             emm42_test_disable_all();
         } else {

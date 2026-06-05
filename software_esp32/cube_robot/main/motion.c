@@ -31,6 +31,7 @@ static const char *TAG = "motion";
 #define EMM42_SINGLE_JOG_PULSES 80
 #define EMM42_SINGLE_JOG_MIN_DELTA 200
 #define EMM42_SYNC_TEST_PULSES 40
+#define EMM42_SYNC_TEST_MIN_DELTA 100
 
 static const float EMM42_ENCODER_PER_CMD_PULSE = 20.48f;
 
@@ -748,6 +749,19 @@ static int emm42_read_position(uint8_t node_id, int32_t *position)
     return 0;
 }
 
+static int emm42_read_position_retry(uint8_t node_id, int32_t *position, int retries)
+{
+    for (int i = 0; i < retries; i++) {
+        if (emm42_read_position(node_id, position) == 0) {
+            return 0;
+        }
+        uart_flush(RS485_UART_PORT);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    ESP_LOGE(TAG, "Emm42 node %d read position failed after %d tries", node_id, retries);
+    return -1;
+}
+
 static int emm42_set_enable(uint8_t node_id, bool enable)
 {
     const uint8_t cmd[6] = {
@@ -998,15 +1012,7 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
     // For this conservative bring-up step, wait longer than the small move needs
     // and then verify the final position with retries instead of polling status.
     vTaskDelay(pdMS_TO_TICKS(1200));
-    bool position_read_ok = false;
-    for (int retry = 0; retry < 5; retry++) {
-        if (emm42_read_position((uint8_t)node_id, &after) == 0) {
-            position_read_ok = true;
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    if (!position_read_ok) {
+    if (emm42_read_position_retry((uint8_t)node_id, &after, 5) != 0) {
         ESP_LOGE(TAG, "Emm42 node %d jog position readback failed", node_id);
         emm42_set_enable_retry((uint8_t)node_id, false, 2);
         return -1;
@@ -1044,37 +1050,62 @@ int emm42_test_broadcast_sync(void)
     ESP_LOGW(TAG, "All nodes move CW %d pulses, then CCW %d pulses.", EMM42_SYNC_TEST_PULSES, EMM42_SYNC_TEST_PULSES);
 
     for (uint8_t node_id = 1; node_id <= 4; node_id++) {
-        if (emm42_set_enable(node_id, true) != 0) {
+        if (emm42_set_enable_retry(node_id, true, 3) != 0) {
             emm42_test_disable_all();
             return -1;
         }
+        vTaskDelay(pdMS_TO_TICKS(80));
     }
 
     for (int pass = 0; pass < 2; pass++) {
         bool cw = pass == 0;
+        int32_t before[4] = {0};
+        int32_t after[4] = {0};
+        for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+            if (emm42_read_position_retry(node_id, &before[node_id - 1], 5) != 0) {
+                emm42_test_disable_all();
+                return -1;
+            }
+            vTaskDelay(pdMS_TO_TICKS(30));
+        }
+
+        ESP_LOGW(TAG, "Emm42 sync pass=%d preload dir=%s", pass, cw ? "CW" : "CCW");
         for (uint8_t node_id = 1; node_id <= 4; node_id++) {
             if (emm42_move_relative(node_id, cw, EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL,
                                     EMM42_SYNC_TEST_PULSES, true) != 0) {
                 emm42_test_disable_all();
                 return -1;
             }
+            ESP_LOGI(TAG, "Emm42 sync pass=%d node=%d preload ok", pass, node_id);
+            vTaskDelay(pdMS_TO_TICKS(80));
         }
         if (emm42_sync_start() != 0) {
             emm42_test_disable_all();
             return -1;
         }
+        ESP_LOGW(TAG, "Emm42 sync pass=%d trigger sent, waiting for motion to settle.", pass);
+        vTaskDelay(pdMS_TO_TICKS(1500));
+
         for (uint8_t node_id = 1; node_id <= 4; node_id++) {
-            if (emm42_wait_idle(node_id, 5000) != 0) {
+            if (emm42_read_position_retry(node_id, &after[node_id - 1], 5) != 0) {
                 emm42_test_disable_all();
                 return -1;
             }
-            int32_t pos = 0;
-            if (emm42_read_position(node_id, &pos) != 0) {
+            int32_t delta = after[node_id - 1] - before[node_id - 1];
+            bool direction_ok = cw ? (delta > EMM42_SYNC_TEST_MIN_DELTA)
+                                   : (delta < -EMM42_SYNC_TEST_MIN_DELTA);
+            if (!direction_ok) {
+                ESP_LOGE(TAG, "Emm42 sync pass=%d node=%d delta invalid: before=%ld after=%ld delta=%ld",
+                         pass, node_id, (long)before[node_id - 1],
+                         (long)after[node_id - 1], (long)delta);
                 emm42_test_disable_all();
                 return -1;
             }
-            g_angles[node_id - 1] = pos;
-            ESP_LOGI(TAG, "Emm42 sync pass=%d node=%d pos=%ld", pass, node_id, (long)pos);
+            g_angles[node_id - 1] = after[node_id - 1];
+            ESP_LOGI(TAG, "Emm42 sync pass=%d node=%d before=%ld after=%ld delta=%ld",
+                     pass, node_id, (long)before[node_id - 1],
+                     (long)after[node_id - 1], (long)delta);
+            vTaskDelay(pdMS_TO_TICKS(30));
         }
         vTaskDelay(pdMS_TO_TICKS(300));
     }

@@ -1167,7 +1167,7 @@ static int emm42_test_finger_limited_move(bool clamp)
             return -1;
         }
 
-        int32_t requested_delta = clamp ? -max_delta : max_delta;
+        int32_t requested_delta = clamp ? max_delta : -max_delta;
         any_motion = true;
         bool moved_ok = false;
         for (int attempt = 1; attempt <= EMM42_STEP06_RETRY_COUNT; attempt++) {

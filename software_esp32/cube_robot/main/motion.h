@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 
 /**
  * @brief 初始化RS485通信接口
@@ -93,3 +94,5 @@ int32_t *get_g_angle(void);
 int emm42_test_id_scan(void);
 int emm42_test_comm_health(void);
 int emm42_test_enable_disable(void);
+int emm42_test_single_axis_jog(int node_id, bool cw);
+void emm42_test_disable_all(void);

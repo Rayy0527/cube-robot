@@ -24,6 +24,10 @@ static const char *TAG = "motion";
 #define EMM42_READ_POS 0x36
 #define EMM42_READ_STATUS 0x3A
 #define EMM42_ENABLE 0xF3
+#define EMM42_MOVE_REL 0xFD
+#define EMM42_SAFE_SPEED 10
+#define EMM42_SAFE_ACCEL 2
+#define EMM42_SINGLE_JOG_PULSES 80
 
 // ----------------------------------- 配置文件解析 -----------------------------------
 // 转速单位转换 RPM -> 编码器计数/控制周期
@@ -758,6 +762,53 @@ static int emm42_set_enable(uint8_t node_id, bool enable)
     return 0;
 }
 
+static int emm42_move_relative(uint8_t node_id, bool cw, uint16_t speed,
+                               uint8_t accel, uint32_t pulses, bool sync)
+{
+    uint8_t cmd[13] = {
+        node_id,
+        EMM42_MOVE_REL,
+        cw ? 0x00 : 0x01,
+        (uint8_t)(speed >> 8),
+        (uint8_t)(speed & 0xFF),
+        accel,
+        (uint8_t)((pulses >> 24) & 0xFF),
+        (uint8_t)((pulses >> 16) & 0xFF),
+        (uint8_t)((pulses >> 8) & 0xFF),
+        (uint8_t)(pulses & 0xFF),
+        0x02,
+        sync ? 0x01 : 0x00,
+        EMM42_ACK,
+    };
+    uint8_t resp[4];
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+        ESP_LOGE(TAG, "Emm42 node %d move command timeout", node_id);
+        return -1;
+    }
+    if (resp[0] != node_id || resp[1] != EMM42_MOVE_REL || resp[2] != 0x02 || resp[3] != EMM42_ACK) {
+        ESP_LOGE(TAG, "Emm42 node %d move ack invalid", node_id);
+        return -1;
+    }
+    return 0;
+}
+
+static int emm42_wait_idle(uint8_t node_id, int timeout_ms)
+{
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    while (esp_timer_get_time() < deadline) {
+        uint8_t status = 0;
+        if (emm42_read_status_flag(node_id, &status) != 0) {
+            return -1;
+        }
+        if ((status & 0x02) != 0) {
+            return 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    ESP_LOGE(TAG, "Emm42 node %d wait idle timeout", node_id);
+    return -1;
+}
+
 int emm42_test_id_scan(void)
 {
     ESP_LOGW(TAG, "========== EMM42 STEP 01 ID SCAN START ==========");
@@ -846,6 +897,56 @@ int emm42_test_enable_disable(void)
 
     ESP_LOGW(TAG, "========== EMM42 STEP 03 ENABLE DISABLE PASS ==========");
     return 0;
+}
+
+int emm42_test_single_axis_jog(int node_id, bool cw)
+{
+    if (node_id < 1 || node_id > 4) {
+        ESP_LOGE(TAG, "Emm42 jog invalid node id=%d", node_id);
+        return -1;
+    }
+
+    ESP_LOGW(TAG, "========== EMM42 STEP 04 SINGLE AXIS JOG START ==========");
+    ESP_LOGW(TAG, "Node=%d dir=%s pulses=%d speed=%d accel=%d",
+             node_id, cw ? "CW" : "CCW", EMM42_SINGLE_JOG_PULSES,
+             EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL);
+
+    int32_t before = 0;
+    int32_t after = 0;
+    if (emm42_read_position((uint8_t)node_id, &before) != 0) {
+        return -1;
+    }
+    if (emm42_set_enable((uint8_t)node_id, true) != 0) {
+        return -1;
+    }
+    if (emm42_move_relative((uint8_t)node_id, cw, EMM42_SAFE_SPEED,
+                            EMM42_SAFE_ACCEL, EMM42_SINGLE_JOG_PULSES, false) != 0) {
+        emm42_set_enable((uint8_t)node_id, false);
+        return -1;
+    }
+    if (emm42_wait_idle((uint8_t)node_id, 5000) != 0) {
+        emm42_set_enable((uint8_t)node_id, false);
+        return -1;
+    }
+    if (emm42_read_position((uint8_t)node_id, &after) != 0) {
+        emm42_set_enable((uint8_t)node_id, false);
+        return -1;
+    }
+    emm42_set_enable((uint8_t)node_id, false);
+
+    g_angles[node_id - 1] = after;
+    ESP_LOGW(TAG, "Emm42 jog done: node=%d before=%ld after=%ld delta=%ld",
+             node_id, (long)before, (long)after, (long)(after - before));
+    ESP_LOGW(TAG, "========== EMM42 STEP 04 SINGLE AXIS JOG PASS ==========");
+    return 0;
+}
+
+void emm42_test_disable_all(void)
+{
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        emm42_set_enable(node_id, false);
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
 }
 #endif
 

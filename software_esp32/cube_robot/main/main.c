@@ -46,7 +46,8 @@ typedef enum {
     CMD_GO_HOME,
     CMD_MOTIONS,
     CMD_FLIP_TO_FACE_2,   // 翻转到第2个面
-    CMD_FLIP_TO_FACE_3    // 翻转到第3个面
+    CMD_FLIP_TO_FACE_3,   // 翻转到第3个面
+    CMD_EMM42_JOG
 } motion_cmd_t;
 
 typedef struct{
@@ -59,7 +60,7 @@ typedef struct{
 #define MOTION_CFG_PATH "/spiffs/motion.cfg"
 #define CAMERA_FLIP_SEQUANCE_1 "L1 R-F L0 R2 R+N L*F R0"
 #define CAMERA_FLIP_SEQUANCE_2 "R1 L-F R0 L2 L+N R*F L0"
-#define EMM42_SAFE_TEST_STEP 3
+#define EMM42_SAFE_TEST_STEP 4
 typedef struct{
     int background_discard_frames;  // 上电后需要舍弃的帧
     int stabilization_frames;       // 需要的稳定帧数
@@ -116,6 +117,8 @@ static atomic_bool g_restore = ATOMIC_VAR_INIT(false); // 手动触发魔方还�
 static atomic_int g_camera_state = ATOMIC_VAR_INIT(0);
 static atomic_int g_time_cost_us = ATOMIC_VAR_INIT(0);
 static char g_motion_sequence[MOTION_SEQUENCE_LEN] = {0}; // 运动控制字符串，1KB
+static int g_emm42_jog_node = 1;
+static bool g_emm42_jog_cw = true;
 typedef struct{
     int camera_flip; // 翻面耗时
     int motion_sequence;// 还原耗时
@@ -1293,6 +1296,20 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
             motion_cmd_t cmd = CMD_GO_HOME;
             xQueueSend(motion_cmd_queue, &cmd, 0);
         }
+        else if (strncmp((char *)ws_pkt.payload, "emm42_jog:", 10) == 0) {
+            int node = 0;
+            char dir[8] = {0};
+            if (sscanf((char *)ws_pkt.payload + 10, "%d:%7s", &node, dir) == 2 &&
+                node >= 1 && node <= 4 &&
+                (strcmp(dir, "cw") == 0 || strcmp(dir, "ccw") == 0)) {
+                g_emm42_jog_node = node;
+                g_emm42_jog_cw = strcmp(dir, "cw") == 0;
+                motion_cmd_t cmd = CMD_EMM42_JOG;
+                xQueueSend(motion_cmd_queue, &cmd, 0);
+            } else {
+                ESP_LOGE(TAG, "Invalid Emm42 jog command: %s", ws_pkt.payload);
+            }
+        }
         else if (strcmp((char *)ws_pkt.payload, "restore") == 0) {
             if(cfg.auto_cube_detect == CUBE_DETECT_MANUAL &&
                atomic_load(&g_camera_state) == STATE_DETECTING){
@@ -1453,6 +1470,27 @@ void motion_task(void *arg)
     ESP_LOGW(TAG, "EMM42 safe test step 03 result=%d", result);
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+#elif EMM42_SAFE_TEST_STEP == 4
+    (void)arg;
+    bool emm42_ready = emm42_test_id_scan() == 0;
+    ESP_LOGW(TAG, "EMM42 safe test step 04 ready=%d", emm42_ready);
+    while (1) {
+        motion_cmd_t cmd;
+        if (xQueueReceive(motion_cmd_queue, &cmd, pdMS_TO_TICKS(1000)) != pdPASS) {
+            continue;
+        }
+        if (!emm42_ready) {
+            ESP_LOGE(TAG, "Emm42 step 04 ignored command because ID scan failed.");
+            continue;
+        }
+        if (cmd == CMD_EMM42_JOG) {
+            emm42_test_single_axis_jog(g_emm42_jog_node, g_emm42_jog_cw);
+        } else if (cmd == CMD_DISABLE_ALL) {
+            emm42_test_disable_all();
+        } else {
+            ESP_LOGW(TAG, "Emm42 step 04 only accepts single-axis jog and disable commands.");
+        }
     }
 #endif
     bool motor_enable = false;

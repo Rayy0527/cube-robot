@@ -491,6 +491,21 @@
             
             <div class="control-group">
                 <div class="compact-row">
+                    <button class="btn emm42-jog" data-node="1" data-dir="cw">ID1 CW</button>
+                    <button class="btn emm42-jog" data-node="1" data-dir="ccw">ID1 CCW</button>
+                    <button class="btn emm42-jog" data-node="2" data-dir="cw">ID2 CW</button>
+                    <button class="btn emm42-jog" data-node="2" data-dir="ccw">ID2 CCW</button>
+                </div>
+                <div class="compact-row">
+                    <button class="btn emm42-jog" data-node="3" data-dir="cw">ID3 CW</button>
+                    <button class="btn emm42-jog" data-node="3" data-dir="ccw">ID3 CCW</button>
+                    <button class="btn emm42-jog" data-node="4" data-dir="cw">ID4 CW</button>
+                    <button class="btn emm42-jog" data-node="4" data-dir="ccw">ID4 CCW</button>
+                </div>
+            </div>
+
+            <div class="control-group">
+                <div class="compact-row">
                     <input type="text" id="motionSequence" class="text-input" 
                            value="L*T R*T L-T L+T R-T R+T L1 R*F L0 R1 L*F R0 L1 R+F L0 L1 R-F L0 R1 L+F R0 R1 L-F R0 L2 L+N L0 R2 R+N L+F R0 L2 L+N R+F L0 R2 R+N L-F R0 L2 L+N R-F L0 L2 L+N R*F L0 R2 R+N R0 R2 R+N L*F R0">
                     <button id="testMotion" class="btn">
@@ -1081,6 +1096,13 @@
                     var seq = document.getElementById('motionSequence').value;
                     websocket.send('motions:' + seq);
                 }
+            });
+            document.querySelectorAll('.emm42-jog').forEach(function(button) {
+                button.addEventListener('click', function() {
+                    if(isConnected) {
+                        websocket.send('emm42_jog:' + this.dataset.node + ':' + this.dataset.dir);
+                    }
+                });
             });
             document.getElementById('scramble').addEventListener('click', function() {
                 if(isConnected) {

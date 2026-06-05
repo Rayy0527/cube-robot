@@ -31,6 +31,8 @@ static const char *TAG = "motion";
 #define EMM42_SINGLE_JOG_PULSES 80
 #define EMM42_SYNC_TEST_PULSES 40
 
+static const float EMM42_ENCODER_PER_CMD_PULSE = 20.48f;
+
 // ----------------------------------- 配置文件解析 -----------------------------------
 // 转速单位转换 RPM -> 编码器计数/控制周期
 static const float RPM_TO_SPEED = 16384.0f / 5000.0f / 60.0f;
@@ -665,6 +667,9 @@ void init_rs485(void)
 
 // CRC8计算
 #if EMM42_TEST_ENABLED
+static int32_t g_emm42_target_pos[4] = {0};
+static bool g_emm42_target_valid[4] = {false};
+
 static int emm42_read_exact(uint8_t *buffer, size_t expected_len, int timeout_ms)
 {
     size_t offset = 0;
@@ -820,6 +825,36 @@ static int emm42_sync_start(void)
     }
     vTaskDelay(pdMS_TO_TICKS(20));
     uart_flush(RS485_UART_PORT);
+    return 0;
+}
+
+static uint32_t emm42_encoder_delta_to_cmd_pulses(int32_t delta)
+{
+    uint32_t pulses = (uint32_t)lroundf(fabsf((float)delta) / EMM42_ENCODER_PER_CMD_PULSE);
+    return pulses == 0 ? 1 : pulses;
+}
+
+static int emm42_load_target_move(uint8_t node_id, int32_t target_pos)
+{
+    int32_t current_pos = 0;
+    if (emm42_read_position(node_id, &current_pos) != 0) {
+        return -1;
+    }
+
+    int32_t delta = target_pos - current_pos;
+    if (abs(delta) <= 2) {
+        g_emm42_target_pos[node_id - 1] = target_pos;
+        g_emm42_target_valid[node_id - 1] = true;
+        return 0;
+    }
+
+    uint32_t pulses = emm42_encoder_delta_to_cmd_pulses(delta);
+    if (emm42_move_relative(node_id, delta > 0, EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL, pulses, true) != 0) {
+        return -1;
+    }
+
+    g_emm42_target_pos[node_id - 1] = target_pos;
+    g_emm42_target_valid[node_id - 1] = true;
     return 0;
 }
 
@@ -1261,6 +1296,11 @@ static int simple_cmd(int node_id, uint8_t command_type)
 // 发送同步控制命令到下位机（移除电流设置）
 static int cmd_sync(int node_id_mask, bool stop_when_block)
 {
+#if EMM42_TEST_ENABLED
+    (void)node_id_mask;
+    (void)stop_when_block;
+    return emm42_sync_start();
+#else
     // P[4] bit 7 : 堵转时是否暂停，==1暂停
     // P[4] bit 6 : 预留，忽略
     // P[4] bit 5 : 预留，忽略
@@ -1288,23 +1328,70 @@ static int cmd_sync(int node_id_mask, bool stop_when_block)
         ESP_LOGE(TAG, "cmd_sync发送命令失败");
     }
     return 0;
+#endif
 }
 static int cmd_enable(int node_id){
+#if EMM42_TEST_ENABLED
+    return emm42_set_enable((uint8_t)node_id, true);
+#else
     return simple_cmd(node_id, RS485_CMD_ENABLE);
+#endif
 }
 static int cmd_disable(int node_id){
+#if EMM42_TEST_ENABLED
+    return emm42_set_enable((uint8_t)node_id, false);
+#else
     return simple_cmd(node_id, RS485_CMD_DISABLE);
+#endif
 }
 static int cmd_reset(int node_id){
+#if EMM42_TEST_ENABLED
+    if (node_id >= 1 && node_id <= 4) {
+        g_emm42_target_valid[node_id - 1] = false;
+    }
+    return 0;
+#else
     return simple_cmd(node_id, RS485_CMD_RESET);
+#endif
 }
 static int cmd_clear_fifo(int node_id){
+#if EMM42_TEST_ENABLED
+    if (node_id >= 1 && node_id <= 4) {
+        g_emm42_target_valid[node_id - 1] = false;
+    }
+    return 0;
+#else
     return simple_cmd(node_id, RS485_CMD_CLEAR_FIFO);
+#endif
 }
 
 // 查询状态
 static int cmd_stat(int node_id, StatResponse *response) 
 {
+#if EMM42_TEST_ENABLED
+    if (node_id < 1 || node_id > 4) {
+        return -1;
+    }
+    uint8_t status_flag = 0;
+    int32_t position = 0;
+    if (emm42_read_status_flag((uint8_t)node_id, &status_flag) != 0 ||
+        emm42_read_position((uint8_t)node_id, &position) != 0) {
+        return -1;
+    }
+    memset(response, 0, sizeof(*response));
+    response->cmd_count = 1;
+    response->run_status = (status_flag & 0x02) == 0;
+    response->block = false;
+    response->fifo_count = 0;
+    response->temperature = 0;
+    response->position = position;
+    response->voltage = 24000;
+    if (g_emm42_target_valid[node_id - 1]) {
+        response->pos_error = (uint16_t)min(abs(g_emm42_target_pos[node_id - 1] - position), 0xFFFF);
+    }
+    g_angles[node_id - 1] = response->position;
+    return 0;
+#else
     // 查询指令禁止广播
     if(node_id == 0){
         return -1;
@@ -1339,6 +1426,7 @@ static int cmd_stat(int node_id, StatResponse *response)
     // 更新电机角度信息，用于web界面显示
     g_angles[node_id - 1] = response->position;
     return 0;
+#endif
 }
 
 // 获取当前位置
@@ -1357,6 +1445,14 @@ static int cmd_get_pos(int node_id, int32_t *pos) {
 // current_data和fixed_current二选一，当current_data==NULL时自动选择fixed_current
 static int cmd_fifo(int node_id, int32_t *raw_date, uint8_t *current_data, int fixed_current, int length) 
 {
+#if EMM42_TEST_ENABLED
+    (void)current_data;
+    (void)fixed_current;
+    if (node_id < 1 || node_id > 4 || raw_date == NULL || length <= 0) {
+        return -1;
+    }
+    return emm42_load_target_move((uint8_t)node_id, raw_date[length - 1]);
+#else
     if(length > 256 || length <= 0){
         return -1;
     }
@@ -1393,6 +1489,7 @@ static int cmd_fifo(int node_id, int32_t *raw_date, uint8_t *current_data, int f
         return -1;
     }
     return 0;
+#endif
 }
 
 // ----------------------------------- 回零点 -----------------------------------
@@ -1429,6 +1526,27 @@ static int wait_for_fifo_space_or_block(int node_id, int required_space,
     StatResponse response;
     int64_t start_time = esp_timer_get_time();
     if(error) *error = 0;
+#if EMM42_TEST_ENABLED
+    (void)required_space;
+    (void)exit_on_block;
+    while (esp_timer_get_time() - start_time < 15000 * 1000) {
+        if (cmd_stat(node_id, &response) != 0) {
+            return -1;
+        }
+        if (pos) {
+            *pos = response.position;
+        }
+        if (error && response.pos_error > *error) {
+            *error = response.pos_error;
+        }
+        if (response.run_status == false) {
+            return WAIT_MOTION_FINISH;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    ESP_LOGE(TAG, "Emm42 wait node %d motion finish timeout", node_id);
+    return -1;
+#else
     // 256个数据，对应时间是51.2ms，此处超时设置为100ms
     while (esp_timer_get_time() - start_time < 100*1000) {
         // 获取状态
@@ -1471,6 +1589,10 @@ static int wait_for_fifo_space_or_block(int node_id, int required_space,
     return -1;
 }
 // 辅助函数：发送数据块并处理同步,完成后返回当前位置信息
+#endif
+#if EMM42_TEST_ENABLED
+}
+#endif
 static int send_data_block(int node_id, int32_t *data, int length, bool *first_block, 
                            bool stop_when_block, int current, int32_t *pos) {
     if (*first_block){
@@ -1694,6 +1816,32 @@ void disable_all(void)
 
 int cmd_zero(void) 
 {
+#if EMM42_TEST_ENABLED
+    ESP_LOGW(TAG, "Emm42 soft zero: manually place robot at safe open pose before clicking home.");
+    enable_all();
+
+    int32_t pos[4] = {0};
+    for (int i = 1; i <= 4; i++) {
+        if (cmd_get_pos(i, &pos[i - 1]) != 0) {
+            ESP_LOGE(TAG, "Emm42 soft zero failed: node %d position unreadable", i);
+            return -1;
+        }
+    }
+
+    mc.finger_zero[0]   = pos[0] - mcfg.finger_init;
+    mc.arm_zero[0]      = pos[1];
+    mc.finger_zero[1]   = pos[2] - mcfg.finger_init;
+    mc.arm_zero[1]      = pos[3];
+    mc.finger_offset[0] = mcfg.finger_init;
+    mc.finger_offset[1] = mcfg.finger_init;
+    mc.arm_offset[0]    = 0;
+    mc.arm_offset[1]    = 0;
+    mc.init = true;
+
+    ESP_LOGI(TAG, "Emm42 soft zero done: f1=%ld arm2=%ld f3=%ld arm4=%ld",
+             (long)pos[0], (long)pos[1], (long)pos[2], (long)pos[3]);
+    return 0;
+#else
     // 无限位回零电流，取值范围0-7，
     // 对应的百分比为100% * (1 + current_low) / 8
     const int current_low = 0; // 12.5%
@@ -1829,6 +1977,7 @@ int cmd_zero(void)
     mc.init = true;
 
     return 0;
+#endif
 }
 
 // ----------------------------------- 夹紧、松开魔方 -----------------------------------
@@ -1838,6 +1987,12 @@ static int move_two_finger_raw(int32_t target, int *error, int current)
     if (!mc.init) {
         ESP_LOGE(TAG, "需要先调用cmd_zero");
         return -1;
+    }
+    if(error == NULL &&
+       mc.finger_offset[0] - mc.arm_offset[0] / 2 == target &&
+       mc.finger_offset[1] - mc.arm_offset[1] / 2 == target ){
+        ESP_LOGI(TAG, "two fingers already at target");
+        return 0;
     }
     if(mc.finger_offset[0] - mc.arm_offset[0] / 2 == target && 
        mc.finger_offset[1] - mc.arm_offset[1] / 2 == target ){
@@ -1936,6 +2091,13 @@ int two_finger_clamp(void)
 {
     int error;
     int ret = move_two_finger_raw(mcfg.finger_clamp, &error, mcfg.clamp_current);
+#if EMM42_TEST_ENABLED
+    if (ret == 0) {
+        ESP_LOGW(TAG, "Emm42 clamp finished; clamp force must be limited by driver current settings.");
+        return 0;
+    }
+    return -1;
+#endif
     // 通过测量误差的值，检测有没有夹住魔方
     if(ret == 0 && error > (int)(0.5f * FINGER_FACTOR)){
         return 0;

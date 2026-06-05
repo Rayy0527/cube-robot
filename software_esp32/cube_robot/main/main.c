@@ -61,7 +61,7 @@ typedef struct{
 #define MOTION_CFG_PATH "/spiffs/motion.cfg"
 #define CAMERA_FLIP_SEQUANCE_1 "L1 R-F L0 R2 R+N L*F R0"
 #define CAMERA_FLIP_SEQUANCE_2 "R1 L-F R0 L2 L+N R*F L0"
-#define EMM42_SAFE_TEST_STEP 5
+#define EMM42_SAFE_TEST_STEP 6
 typedef struct{
     int background_discard_frames;  // 上电后需要舍弃的帧
     int stabilization_frames;       // 需要的稳定帧数
@@ -1476,7 +1476,7 @@ void motion_task(void *arg)
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-#elif EMM42_SAFE_TEST_STEP >= 4 && EMM42_SAFE_TEST_STEP <= 5
+#elif EMM42_SAFE_TEST_STEP >= 4 && EMM42_SAFE_TEST_STEP <= 6
     (void)arg;
     bool emm42_ready = emm42_test_id_scan() == 0;
     ESP_LOGW(TAG, "EMM42 safe test step 04 ready=%d", emm42_ready);
@@ -1493,6 +1493,17 @@ void motion_task(void *arg)
             emm42_test_single_axis_jog(g_emm42_jog_node, g_emm42_jog_cw);
         } else if (cmd == CMD_EMM42_SYNC_TEST && EMM42_SAFE_TEST_STEP >= 5) {
             emm42_test_broadcast_sync();
+        } else if (cmd == CMD_ENABLE_ALL && EMM42_SAFE_TEST_STEP >= 6) {
+            enable_all();
+        } else if (cmd == CMD_GO_HOME && EMM42_SAFE_TEST_STEP >= 6) {
+            motion_reset_all();
+            if (cmd_zero() != 0) {
+                emm42_test_disable_all();
+            }
+        } else if (cmd == CMD_RELEASE_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
+            two_finger_init();
+        } else if (cmd == CMD_CLAMP_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
+            two_finger_clamp();
         } else if (cmd == CMD_DISABLE_ALL) {
             emm42_test_disable_all();
         } else {

@@ -804,7 +804,7 @@ static int emm42_move_relative(uint8_t node_id, bool cw, uint16_t speed,
         EMM42_ACK,
     };
     uint8_t resp[4];
-    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 300) != 0) {
         ESP_LOGE(TAG, "Emm42 node %d move command timeout", node_id);
         return -1;
     }
@@ -813,6 +813,21 @@ static int emm42_move_relative(uint8_t node_id, bool cw, uint16_t speed,
         return -1;
     }
     return 0;
+}
+
+static int emm42_move_relative_retry(uint8_t node_id, bool cw, uint16_t speed,
+                                     uint8_t accel, uint32_t pulses, bool sync,
+                                     int retries)
+{
+    for (int i = 0; i < retries; i++) {
+        if (emm42_move_relative(node_id, cw, speed, accel, pulses, sync) == 0) {
+            return 0;
+        }
+        uart_flush(RS485_UART_PORT);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    ESP_LOGE(TAG, "Emm42 node %d move command failed after %d tries", node_id, retries);
+    return -1;
 }
 
 static int emm42_wait_idle(uint8_t node_id, int timeout_ms)
@@ -986,8 +1001,10 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
             return -1;
         }
     }
-    if (emm42_move_relative((uint8_t)node_id, cw, EMM42_SAFE_SPEED,
-                            EMM42_SAFE_ACCEL, EMM42_SINGLE_JOG_PULSES, false) != 0) {
+    vTaskDelay(pdMS_TO_TICKS(150));
+    if (emm42_move_relative_retry((uint8_t)node_id, cw, EMM42_SAFE_SPEED,
+                                  EMM42_SAFE_ACCEL, EMM42_SINGLE_JOG_PULSES,
+                                  false, 3) != 0) {
         emm42_set_enable_retry((uint8_t)node_id, false, 2);
         return -1;
     }

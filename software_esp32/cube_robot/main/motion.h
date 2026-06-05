@@ -96,3 +96,4 @@ int emm42_test_comm_health(void);
 int emm42_test_enable_disable(void);
 int emm42_test_single_axis_jog(int node_id, bool cw);
 void emm42_test_disable_all(void);
+int emm42_test_broadcast_sync(void);

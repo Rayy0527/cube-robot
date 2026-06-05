@@ -502,6 +502,9 @@
                     <button class="btn emm42-jog" data-node="4" data-dir="cw">ID4 CW</button>
                     <button class="btn emm42-jog" data-node="4" data-dir="ccw">ID4 CCW</button>
                 </div>
+                <div class="compact-row">
+                    <button id="emm42SyncTest" class="btn">Emm42 Sync Small Move</button>
+                </div>
             </div>
 
             <div class="control-group">
@@ -1103,6 +1106,9 @@
                         websocket.send('emm42_jog:' + this.dataset.node + ':' + this.dataset.dir);
                     }
                 });
+            });
+            document.getElementById('emm42SyncTest').addEventListener('click', function() {
+                if(isConnected) websocket.send('emm42_sync_test');
             });
             document.getElementById('scramble').addEventListener('click', function() {
                 if(isConnected) {

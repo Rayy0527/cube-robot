@@ -25,9 +25,11 @@ static const char *TAG = "motion";
 #define EMM42_READ_STATUS 0x3A
 #define EMM42_ENABLE 0xF3
 #define EMM42_MOVE_REL 0xFD
+#define EMM42_SYNC 0xFF
 #define EMM42_SAFE_SPEED 10
 #define EMM42_SAFE_ACCEL 2
 #define EMM42_SINGLE_JOG_PULSES 80
+#define EMM42_SYNC_TEST_PULSES 40
 
 // ----------------------------------- 配置文件解析 -----------------------------------
 // 转速单位转换 RPM -> 编码器计数/控制周期
@@ -809,6 +811,18 @@ static int emm42_wait_idle(uint8_t node_id, int timeout_ms)
     return -1;
 }
 
+static int emm42_sync_start(void)
+{
+    const uint8_t cmd[4] = {0x00, EMM42_SYNC, 0x66, EMM42_ACK};
+    if (emm42_txrx(cmd, sizeof(cmd), NULL, 0, 150) != 0) {
+        ESP_LOGE(TAG, "Emm42 sync trigger write failed");
+        return -1;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+    uart_flush(RS485_UART_PORT);
+    return 0;
+}
+
 int emm42_test_id_scan(void)
 {
     ESP_LOGW(TAG, "========== EMM42 STEP 01 ID SCAN START ==========");
@@ -947,6 +961,52 @@ void emm42_test_disable_all(void)
         emm42_set_enable(node_id, false);
         vTaskDelay(pdMS_TO_TICKS(50));
     }
+}
+
+int emm42_test_broadcast_sync(void)
+{
+    ESP_LOGW(TAG, "========== EMM42 STEP 05 BROADCAST SYNC START ==========");
+    ESP_LOGW(TAG, "All nodes move CW %d pulses, then CCW %d pulses.", EMM42_SYNC_TEST_PULSES, EMM42_SYNC_TEST_PULSES);
+
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        if (emm42_set_enable(node_id, true) != 0) {
+            emm42_test_disable_all();
+            return -1;
+        }
+    }
+
+    for (int pass = 0; pass < 2; pass++) {
+        bool cw = pass == 0;
+        for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+            if (emm42_move_relative(node_id, cw, EMM42_SAFE_SPEED, EMM42_SAFE_ACCEL,
+                                    EMM42_SYNC_TEST_PULSES, true) != 0) {
+                emm42_test_disable_all();
+                return -1;
+            }
+        }
+        if (emm42_sync_start() != 0) {
+            emm42_test_disable_all();
+            return -1;
+        }
+        for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+            if (emm42_wait_idle(node_id, 5000) != 0) {
+                emm42_test_disable_all();
+                return -1;
+            }
+            int32_t pos = 0;
+            if (emm42_read_position(node_id, &pos) != 0) {
+                emm42_test_disable_all();
+                return -1;
+            }
+            g_angles[node_id - 1] = pos;
+            ESP_LOGI(TAG, "Emm42 sync pass=%d node=%d pos=%ld", pass, node_id, (long)pos);
+        }
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+
+    emm42_test_disable_all();
+    ESP_LOGW(TAG, "========== EMM42 STEP 05 BROADCAST SYNC PASS ==========");
+    return 0;
 }
 #endif
 

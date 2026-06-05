@@ -764,6 +764,35 @@ int emm42_test_id_scan(void)
     ESP_LOGE(TAG, "========== EMM42 STEP 01 ID SCAN FAIL ==========");
     return -1;
 }
+
+int emm42_test_comm_health(void)
+{
+    ESP_LOGW(TAG, "========== EMM42 STEP 02 COMM HEALTH START ==========");
+    ESP_LOGW(TAG, "This step reads status and position for nodes 1..4 for 100 rounds.");
+
+    const int rounds = 100;
+    for (int round = 0; round < rounds; round++) {
+        for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+            uint8_t status = 0;
+            int32_t position = 0;
+            if (emm42_read_status_flag(node_id, &status) != 0 ||
+                emm42_read_position(node_id, &position) != 0) {
+                ESP_LOGE(TAG, "Emm42 comm health failed: round=%d node=%d", round, node_id);
+                ESP_LOGE(TAG, "========== EMM42 STEP 02 COMM HEALTH FAIL ==========");
+                return -1;
+            }
+            g_angles[node_id - 1] = position;
+            if (round == 0 || round == rounds - 1 || round % 10 == 0) {
+                ESP_LOGI(TAG, "Emm42 health round=%d node=%d status=0x%02X pos=%ld",
+                         round, node_id, status, (long)position);
+            }
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+
+    ESP_LOGW(TAG, "========== EMM42 STEP 02 COMM HEALTH PASS ==========");
+    return 0;
+}
 #endif
 
 static uint8_t crc8(const uint8_t *datagram, int datagramLength)

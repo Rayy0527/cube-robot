@@ -91,3 +91,4 @@ int motion_reset_all(void);
 int get_time_motions_str(const char *actions);
 int32_t *get_g_angle(void);
 int emm42_test_id_scan(void);
+int emm42_test_comm_health(void);

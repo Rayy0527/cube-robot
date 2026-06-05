@@ -669,6 +669,7 @@ void init_rs485(void)
 #if EMM42_TEST_ENABLED
 static int32_t g_emm42_target_pos[4] = {0};
 static bool g_emm42_target_valid[4] = {false};
+static bool g_emm42_enabled[4] = {false};
 
 static int emm42_read_exact(uint8_t *buffer, size_t expected_len, int timeout_ms)
 {
@@ -767,6 +768,21 @@ static int emm42_set_enable(uint8_t node_id, bool enable)
     }
     ESP_LOGI(TAG, "Emm42 node %d %s ok.", node_id, enable ? "enable" : "disable");
     return 0;
+}
+
+static int emm42_set_enable_retry(uint8_t node_id, bool enable, int retries)
+{
+    for (int i = 0; i < retries; i++) {
+        if (emm42_set_enable(node_id, enable) == 0) {
+            g_emm42_enabled[node_id - 1] = enable;
+            return 0;
+        }
+        uart_flush(RS485_UART_PORT);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    ESP_LOGE(TAG, "Emm42 node %d %s failed after %d tries",
+             node_id, enable ? "enable" : "disable", retries);
+    return -1;
 }
 
 static int emm42_move_relative(uint8_t node_id, bool cw, uint16_t speed,
@@ -929,7 +945,7 @@ int emm42_test_enable_disable(void)
     }
 
     for (uint8_t node_id = 1; node_id <= 4; node_id++) {
-        if (emm42_set_enable(node_id, true) != 0) {
+        if (emm42_set_enable_retry(node_id, true, 3) != 0) {
             ESP_LOGE(TAG, "========== EMM42 STEP 03 ENABLE DISABLE FAIL ==========");
             return -1;
         }
@@ -937,7 +953,7 @@ int emm42_test_enable_disable(void)
     }
     vTaskDelay(pdMS_TO_TICKS(500));
     for (uint8_t node_id = 1; node_id <= 4; node_id++) {
-        if (emm42_set_enable(node_id, false) != 0) {
+        if (emm42_set_enable_retry(node_id, false, 3) != 0) {
             ESP_LOGE(TAG, "========== EMM42 STEP 03 ENABLE DISABLE FAIL ==========");
             return -1;
         }
@@ -965,12 +981,14 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
     if (emm42_read_position((uint8_t)node_id, &before) != 0) {
         return -1;
     }
-    if (emm42_set_enable((uint8_t)node_id, true) != 0) {
-        return -1;
+    if (!g_emm42_enabled[node_id - 1]) {
+        if (emm42_set_enable_retry((uint8_t)node_id, true, 3) != 0) {
+            return -1;
+        }
     }
     if (emm42_move_relative((uint8_t)node_id, cw, EMM42_SAFE_SPEED,
                             EMM42_SAFE_ACCEL, EMM42_SINGLE_JOG_PULSES, false) != 0) {
-        emm42_set_enable((uint8_t)node_id, false);
+        emm42_set_enable_retry((uint8_t)node_id, false, 2);
         return -1;
     }
     // During a short jog some Emm42 units do not answer status queries reliably.
@@ -987,10 +1005,9 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
     }
     if (!position_read_ok) {
         ESP_LOGE(TAG, "Emm42 node %d jog position readback failed", node_id);
-        emm42_set_enable((uint8_t)node_id, false);
+        emm42_set_enable_retry((uint8_t)node_id, false, 2);
         return -1;
     }
-    emm42_set_enable((uint8_t)node_id, false);
 
     g_angles[node_id - 1] = after;
     ESP_LOGW(TAG, "Emm42 jog done: node=%d before=%ld after=%ld delta=%ld",
@@ -1002,8 +1019,8 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
 void emm42_test_disable_all(void)
 {
     for (uint8_t node_id = 1; node_id <= 4; node_id++) {
-        emm42_set_enable(node_id, false);
-        vTaskDelay(pdMS_TO_TICKS(50));
+        emm42_set_enable_retry(node_id, false, 3);
+        vTaskDelay(pdMS_TO_TICKS(150));
     }
 }
 

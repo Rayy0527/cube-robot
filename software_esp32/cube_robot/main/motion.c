@@ -973,11 +973,20 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
         emm42_set_enable((uint8_t)node_id, false);
         return -1;
     }
-    if (emm42_wait_idle((uint8_t)node_id, 5000) != 0) {
-        emm42_set_enable((uint8_t)node_id, false);
-        return -1;
+    // During a short jog some Emm42 units do not answer status queries reliably.
+    // For this conservative bring-up step, wait longer than the small move needs
+    // and then verify the final position with retries instead of polling status.
+    vTaskDelay(pdMS_TO_TICKS(1200));
+    bool position_read_ok = false;
+    for (int retry = 0; retry < 5; retry++) {
+        if (emm42_read_position((uint8_t)node_id, &after) == 0) {
+            position_read_ok = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
-    if (emm42_read_position((uint8_t)node_id, &after) != 0) {
+    if (!position_read_ok) {
+        ESP_LOGE(TAG, "Emm42 node %d jog position readback failed", node_id);
         emm42_set_enable((uint8_t)node_id, false);
         return -1;
     }

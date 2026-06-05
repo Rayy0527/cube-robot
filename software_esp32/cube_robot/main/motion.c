@@ -23,6 +23,7 @@ static const char *TAG = "motion";
 #define EMM42_ACK 0x6B
 #define EMM42_READ_POS 0x36
 #define EMM42_READ_STATUS 0x3A
+#define EMM42_ENABLE 0xF3
 
 // ----------------------------------- 配置文件解析 -----------------------------------
 // 转速单位转换 RPM -> 编码器计数/控制周期
@@ -734,6 +735,29 @@ static int emm42_read_position(uint8_t node_id, int32_t *position)
     return 0;
 }
 
+static int emm42_set_enable(uint8_t node_id, bool enable)
+{
+    const uint8_t cmd[6] = {
+        node_id,
+        EMM42_ENABLE,
+        0xAB,
+        enable ? 0x01 : 0x00,
+        0x00,
+        EMM42_ACK,
+    };
+    uint8_t resp[4];
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+        ESP_LOGE(TAG, "Emm42 node %d %s timeout", node_id, enable ? "enable" : "disable");
+        return -1;
+    }
+    if (resp[0] != node_id || resp[1] != EMM42_ENABLE || resp[2] != 0x02 || resp[3] != EMM42_ACK) {
+        ESP_LOGE(TAG, "Emm42 node %d %s response invalid", node_id, enable ? "enable" : "disable");
+        return -1;
+    }
+    ESP_LOGI(TAG, "Emm42 node %d %s ok.", node_id, enable ? "enable" : "disable");
+    return 0;
+}
+
 int emm42_test_id_scan(void)
 {
     ESP_LOGW(TAG, "========== EMM42 STEP 01 ID SCAN START ==========");
@@ -791,6 +815,36 @@ int emm42_test_comm_health(void)
     }
 
     ESP_LOGW(TAG, "========== EMM42 STEP 02 COMM HEALTH PASS ==========");
+    return 0;
+}
+
+int emm42_test_enable_disable(void)
+{
+    ESP_LOGW(TAG, "========== EMM42 STEP 03 ENABLE DISABLE START ==========");
+    ESP_LOGW(TAG, "This step enables and disables nodes 1..4. No movement command is sent.");
+
+    if (emm42_test_comm_health() != 0) {
+        ESP_LOGE(TAG, "Emm42 enable test stopped because communication health failed.");
+        return -1;
+    }
+
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        if (emm42_set_enable(node_id, true) != 0) {
+            ESP_LOGE(TAG, "========== EMM42 STEP 03 ENABLE DISABLE FAIL ==========");
+            return -1;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        if (emm42_set_enable(node_id, false) != 0) {
+            ESP_LOGE(TAG, "========== EMM42 STEP 03 ENABLE DISABLE FAIL ==========");
+            return -1;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    ESP_LOGW(TAG, "========== EMM42 STEP 03 ENABLE DISABLE PASS ==========");
     return 0;
 }
 #endif

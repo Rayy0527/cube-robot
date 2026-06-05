@@ -59,7 +59,7 @@ typedef struct{
 #define MOTION_CFG_PATH "/spiffs/motion.cfg"
 #define CAMERA_FLIP_SEQUANCE_1 "L1 R-F L0 R2 R+N L*F R0"
 #define CAMERA_FLIP_SEQUANCE_2 "R1 L-F R0 L2 L+N R*F L0"
-#define EMM42_SAFE_TEST_STEP 2
+#define EMM42_SAFE_TEST_STEP 3
 typedef struct{
     int background_discard_frames;  // 上电后需要舍弃的帧
     int stabilization_frames;       // 需要的稳定帧数
@@ -1444,6 +1444,13 @@ void motion_task(void *arg)
     (void)arg;
     int result = emm42_test_comm_health();
     ESP_LOGW(TAG, "EMM42 safe test step 02 result=%d", result);
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+#elif EMM42_SAFE_TEST_STEP == 3
+    (void)arg;
+    int result = emm42_test_enable_disable();
+    ESP_LOGW(TAG, "EMM42 safe test step 03 result=%d", result);
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

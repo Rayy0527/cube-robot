@@ -18,6 +18,12 @@
 
 static const char *TAG = "motion";
 
+#define EMM42_TEST_ENABLED 1
+#define EMM42_BAUD_RATE 115200
+#define EMM42_ACK 0x6B
+#define EMM42_READ_POS 0x36
+#define EMM42_READ_STATUS 0x3A
+
 // ----------------------------------- 配置文件解析 -----------------------------------
 // 转速单位转换 RPM -> 编码器计数/控制周期
 static const float RPM_TO_SPEED = 16384.0f / 5000.0f / 60.0f;
@@ -619,7 +625,7 @@ int32_t *get_g_angle(void){
 // 通信接口配置
 #define RS485_TX_BUF_SIZE 129
 #define RS485_RX_BUF_SIZE 129
-#define RS485_BAUD_RATE   1000000 // 1Mbps
+#define RS485_BAUD_RATE   (EMM42_TEST_ENABLED ? EMM42_BAUD_RATE : 1000000)
 #define RS485_UART_PORT   2  // UART0默认是调试串口，UART1和UART2可用
 #define RS485_READ_TICS   (50 / portTICK_PERIOD_MS)
 // Timeout threshold for UART = number of symbols (~10 tics) with unchanged state on receive pin
@@ -651,6 +657,115 @@ void init_rs485(void)
 }
 
 // CRC8计算
+#if EMM42_TEST_ENABLED
+static int emm42_read_exact(uint8_t *buffer, size_t expected_len, int timeout_ms)
+{
+    size_t offset = 0;
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+
+    while (offset < expected_len && esp_timer_get_time() < deadline) {
+        int remain_ms = (int)((deadline - esp_timer_get_time()) / 1000);
+        if (remain_ms < 10) {
+            remain_ms = 10;
+        }
+        int n = uart_read_bytes(RS485_UART_PORT,
+                                buffer + offset,
+                                expected_len - offset,
+                                pdMS_TO_TICKS(remain_ms));
+        if (n > 0) {
+            offset += (size_t)n;
+        }
+    }
+
+    return offset == expected_len ? 0 : -1;
+}
+
+static int emm42_txrx(const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len, int timeout_ms)
+{
+    uart_flush(RS485_UART_PORT);
+    int written = uart_write_bytes(RS485_UART_PORT, tx, tx_len);
+    if (written != (int)tx_len) {
+        ESP_LOGE(TAG, "Emm42 write failed, expect=%d actual=%d", (int)tx_len, written);
+        return -1;
+    }
+    uart_wait_tx_done(RS485_UART_PORT, pdMS_TO_TICKS(100));
+    if (rx_len == 0) {
+        return 0;
+    }
+    return emm42_read_exact(rx, rx_len, timeout_ms);
+}
+
+static int emm42_read_status_flag(uint8_t node_id, uint8_t *status_flag)
+{
+    const uint8_t cmd[3] = {node_id, EMM42_READ_STATUS, EMM42_ACK};
+    uint8_t resp[4];
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+        ESP_LOGE(TAG, "Emm42 node %d read status timeout", node_id);
+        return -1;
+    }
+    if (resp[0] != node_id || resp[1] != EMM42_READ_STATUS || resp[3] != EMM42_ACK) {
+        ESP_LOGE(TAG, "Emm42 node %d status response invalid: %02X %02X %02X %02X",
+                 node_id, resp[0], resp[1], resp[2], resp[3]);
+        return -1;
+    }
+    *status_flag = resp[2];
+    return 0;
+}
+
+static int emm42_read_position(uint8_t node_id, int32_t *position)
+{
+    const uint8_t cmd[3] = {node_id, EMM42_READ_POS, EMM42_ACK};
+    uint8_t resp[8];
+    if (emm42_txrx(cmd, sizeof(cmd), resp, sizeof(resp), 150) != 0) {
+        ESP_LOGE(TAG, "Emm42 node %d read position timeout", node_id);
+        return -1;
+    }
+    if (resp[0] != node_id || resp[1] != EMM42_READ_POS || resp[7] != EMM42_ACK) {
+        ESP_LOGE(TAG, "Emm42 node %d position response invalid", node_id);
+        return -1;
+    }
+    *position = (int32_t)((uint32_t)resp[3] << 24 |
+                          (uint32_t)resp[4] << 16 |
+                          (uint32_t)resp[5] << 8 |
+                          (uint32_t)resp[6]);
+    if (resp[2] != 0) {
+        *position = -*position;
+    }
+    return 0;
+}
+
+int emm42_test_id_scan(void)
+{
+    ESP_LOGW(TAG, "========== EMM42 STEP 01 ID SCAN START ==========");
+    ESP_LOGW(TAG, "Expected wiring: RS485 A/B connected, common GND recommended, node ids=1,2,3,4.");
+    ESP_LOGW(TAG, "This step only reads status and position. Motors are not enabled.");
+
+    int online = 0;
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        uint8_t status = 0;
+        int32_t position = 0;
+        if (emm42_read_status_flag(node_id, &status) == 0 &&
+            emm42_read_position(node_id, &position) == 0) {
+            online++;
+            g_angles[node_id - 1] = position;
+            ESP_LOGI(TAG, "Emm42 node %d online: status=0x%02X pos=%ld",
+                     node_id, status, (long)position);
+        } else {
+            ESP_LOGW(TAG, "Emm42 node %d offline or unreadable.", node_id);
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+
+    ESP_LOGW(TAG, "Emm42 step 01 scan result: %d/4 nodes online.", online);
+    if (online == 4) {
+        ESP_LOGW(TAG, "========== EMM42 STEP 01 ID SCAN PASS ==========");
+        return 0;
+    }
+    ESP_LOGE(TAG, "========== EMM42 STEP 01 ID SCAN FAIL ==========");
+    return -1;
+}
+#endif
+
 static uint8_t crc8(const uint8_t *datagram, int datagramLength)
 {
     int i, j;

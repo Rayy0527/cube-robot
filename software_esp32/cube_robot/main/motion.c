@@ -29,6 +29,7 @@ static const char *TAG = "motion";
 #define EMM42_SAFE_SPEED 10
 #define EMM42_SAFE_ACCEL 2
 #define EMM42_SINGLE_JOG_PULSES 80
+#define EMM42_SINGLE_JOG_MIN_DELTA 200
 #define EMM42_SYNC_TEST_PULSES 40
 
 static const float EMM42_ENCODER_PER_CMD_PULSE = 20.48f;
@@ -815,21 +816,6 @@ static int emm42_move_relative(uint8_t node_id, bool cw, uint16_t speed,
     return 0;
 }
 
-static int emm42_move_relative_retry(uint8_t node_id, bool cw, uint16_t speed,
-                                     uint8_t accel, uint32_t pulses, bool sync,
-                                     int retries)
-{
-    for (int i = 0; i < retries; i++) {
-        if (emm42_move_relative(node_id, cw, speed, accel, pulses, sync) == 0) {
-            return 0;
-        }
-        uart_flush(RS485_UART_PORT);
-        vTaskDelay(pdMS_TO_TICKS(200));
-    }
-    ESP_LOGE(TAG, "Emm42 node %d move command failed after %d tries", node_id, retries);
-    return -1;
-}
-
 static int emm42_wait_idle(uint8_t node_id, int timeout_ms)
 {
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
@@ -1002,11 +988,11 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
         }
     }
     vTaskDelay(pdMS_TO_TICKS(150));
-    if (emm42_move_relative_retry((uint8_t)node_id, cw, EMM42_SAFE_SPEED,
-                                  EMM42_SAFE_ACCEL, EMM42_SINGLE_JOG_PULSES,
-                                  false, 3) != 0) {
-        emm42_set_enable_retry((uint8_t)node_id, false, 2);
-        return -1;
+    bool move_ack_ok = emm42_move_relative((uint8_t)node_id, cw, EMM42_SAFE_SPEED,
+                                           EMM42_SAFE_ACCEL, EMM42_SINGLE_JOG_PULSES,
+                                           false) == 0;
+    if (!move_ack_ok) {
+        ESP_LOGW(TAG, "Emm42 node %d move ack missing, verifying by position readback", node_id);
     }
     // During a short jog some Emm42 units do not answer status queries reliably.
     // For this conservative bring-up step, wait longer than the small move needs
@@ -1027,8 +1013,19 @@ int emm42_test_single_axis_jog(int node_id, bool cw)
     }
 
     g_angles[node_id - 1] = after;
-    ESP_LOGW(TAG, "Emm42 jog done: node=%d before=%ld after=%ld delta=%ld",
-             node_id, (long)before, (long)after, (long)(after - before));
+    int32_t delta = after - before;
+    bool direction_ok = cw ? (delta > EMM42_SINGLE_JOG_MIN_DELTA)
+                           : (delta < -EMM42_SINGLE_JOG_MIN_DELTA);
+    if (!direction_ok) {
+        ESP_LOGE(TAG, "Emm42 node %d jog delta invalid: before=%ld after=%ld delta=%ld",
+                 node_id, (long)before, (long)after, (long)delta);
+        emm42_set_enable_retry((uint8_t)node_id, false, 2);
+        return -1;
+    }
+
+    ESP_LOGW(TAG, "Emm42 jog done: node=%d before=%ld after=%ld delta=%ld ack=%s",
+             node_id, (long)before, (long)after, (long)delta,
+             move_ack_ok ? "ok" : "missed");
     ESP_LOGW(TAG, "========== EMM42 STEP 04 SINGLE AXIS JOG PASS ==========");
     return 0;
 }

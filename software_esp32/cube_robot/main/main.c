@@ -45,11 +45,25 @@ typedef enum {
     CMD_RELEASE_CUBE,
     CMD_GO_HOME,
     CMD_MOTIONS,
+    CMD_MOTIONS_DIRECT,
     CMD_FLIP_TO_FACE_2,   // 翻转到第2个面
     CMD_FLIP_TO_FACE_3,   // 翻转到第3个面
-    CMD_EMM42_JOG,
-    CMD_EMM42_SYNC_TEST
+    CMD_GRIPPER_HOME,
+    CMD_GRIPPER_RELEASE,
+    CMD_GRIPPER_PREPARE,
+    CMD_GRIPPER_CLAMP,
+    CMD_GRIPPER_CYCLE,
+    CMD_GRIPPER_SET_PARAM,
+    CMD_GRIPPER_STOP,
+    CMD_GRIPPER_SPIN
 } motion_cmd_t;
+
+typedef struct {
+    motion_cmd_t type;
+    int arg_int;
+    float arg_float;
+    char arg_name[32];
+} motion_cmd_msg_t;
 
 typedef struct{
     size_t len;
@@ -61,6 +75,7 @@ typedef struct{
 #define MOTION_CFG_PATH "/spiffs/motion.cfg"
 #define CAMERA_FLIP_SEQUANCE_1 "L1 R-F L0 R2 R+N L*F R0"
 #define CAMERA_FLIP_SEQUANCE_2 "R1 L-F R0 L2 L+N R*F L0"
+#define CAMERA_CAPTURE_STABLE_FRAMES 4
 #define EMM42_SAFE_TEST_STEP 6
 typedef struct{
     int background_discard_frames;  // 上电后需要舍弃的帧
@@ -115,11 +130,13 @@ static atomic_bool g_flip_completed = ATOMIC_VAR_INIT(false); // 完成魔方翻
 static atomic_bool g_motor_enable = ATOMIC_VAR_INIT(false);// 点击开启标志位
 static atomic_bool g_motor_error = ATOMIC_VAR_INIT(false);// 电机错误标志位
 static atomic_bool g_restore = ATOMIC_VAR_INIT(false); // 手动触发魔方还原
+static atomic_bool g_capture_reset = ATOMIC_VAR_INIT(false);
+static atomic_bool g_cube_clamped = ATOMIC_VAR_INIT(false);
 static atomic_int g_camera_state = ATOMIC_VAR_INIT(0);
 static atomic_int g_time_cost_us = ATOMIC_VAR_INIT(0);
 static char g_motion_sequence[MOTION_SEQUENCE_LEN] = {0}; // 运动控制字符串，1KB
-static int g_emm42_jog_node = 1;
-static bool g_emm42_jog_cw = true;
+static uint8_t g_usb_pending_after_host_switch[64] = {0};
+static int g_usb_pending_after_host_switch_len = 0;
 typedef struct{
     int camera_flip; // 翻面耗时
     int motion_sequence;// 还原耗时
@@ -154,6 +171,322 @@ static char g_cube_str[55];
 
 static inline int min_int(int a, int b) { return (a < b) ? a : b; }
 static inline int max_int(int a, int b) { return (a > b) ? a : b; }
+
+static bool queue_shell_motion_sequence(const char *sequence, motion_cmd_t type);
+
+static bool enqueue_motion_cmd_msg(const motion_cmd_msg_t *msg)
+{
+    if (motion_cmd_queue == NULL || msg == NULL) {
+        return false;
+    }
+    return xQueueSend(motion_cmd_queue, msg, 0) == pdPASS;
+}
+
+static bool enqueue_motion_cmd(motion_cmd_t type)
+{
+    motion_cmd_msg_t msg = {
+        .type = type,
+        .arg_int = 0,
+        .arg_float = 0.0f,
+        .arg_name = {0},
+    };
+    return enqueue_motion_cmd_msg(&msg);
+}
+
+static void print_gripper_shell_help(void)
+{
+    ESP_LOGI(TAG, "gripper shell commands:");
+    ESP_LOGI(TAG, "  gh");
+    ESP_LOGI(TAG, "  gr");
+    ESP_LOGI(TAG, "  gp");
+    ESP_LOGI(TAG, "  gc");
+    ESP_LOGI(TAG, "  gm <motions>");
+    ESP_LOGI(TAG, "  gf <formula>");
+    ESP_LOGI(TAG, "  gx <formula>");
+    ESP_LOGI(TAG, "  gt <r|l> <+|-|*>");
+    ESP_LOGI(TAG, "  gi [interval_ms]");
+    ESP_LOGI(TAG, "  gcur [interval_ms]");
+    ESP_LOGI(TAG, "  gcycle N");
+    ESP_LOGI(TAG, "  gpos");
+    ESP_LOGI(TAG, "  1");
+    ESP_LOGI(TAG, "  2");
+    ESP_LOGI(TAG, "  gstat");
+    ESP_LOGI(TAG, "  gset <name> <value>");
+    ESP_LOGI(TAG, "  gdump");
+    ESP_LOGI(TAG, "  gstop");
+    ESP_LOGI(TAG, "  gspin <r|l> <cw|ccw>");
+}
+
+static const char *normalize_shell_motion_sequence(const char *sequence)
+{
+    if (sequence == NULL) {
+        return NULL;
+    }
+    if (strcmp(sequence, "R1") == 0) {
+        return "R1 L+F R0";
+    }
+    if (strcmp(sequence, "L1") == 0) {
+        return "L1 R+F L0";
+    }
+    if (strcmp(sequence, "R2") == 0) {
+        return "R2 R+N R0";
+    }
+    if (strcmp(sequence, "L2") == 0) {
+        return "L2 L+N L0";
+    }
+    return sequence;
+}
+
+static bool print_formula_motion_sequence(const char *formula)
+{
+    if (formula == NULL || formula[0] == '\0') {
+        ESP_LOGE(TAG, "invalid formula, expected gf <formula>");
+        return true;
+    }
+
+    char motion_sequence[MOTION_SEQUENCE_LEN] = {0};
+    int total_time = solution_to_motion("RU", formula, motion_sequence);
+    if (total_time < 0) {
+        ESP_LOGE(TAG, "formula conversion failed: %s", formula);
+        return true;
+    }
+
+    ESP_LOGI(TAG, "[formula] formula=%s", formula);
+    ESP_LOGI(TAG, "[formula] motions=%s (%dms)", motion_sequence, total_time);
+    return true;
+}
+
+static bool queue_formula_motion_sequence(const char *formula)
+{
+    if (formula == NULL || formula[0] == '\0') {
+        ESP_LOGE(TAG, "invalid formula, expected gx <formula>");
+        return true;
+    }
+
+    char motion_sequence[MOTION_SEQUENCE_LEN] = {0};
+    int total_time = solution_to_motion("RU", formula, motion_sequence);
+    if (total_time < 0 || motion_sequence[0] == '\0') {
+        ESP_LOGE(TAG, "formula conversion failed: %s", formula);
+        return true;
+    }
+
+    ESP_LOGI(TAG, "[formula] execute formula=%s", formula);
+    ESP_LOGI(TAG, "[formula] execute motions=%s (%dms)", motion_sequence, total_time);
+    return queue_shell_motion_sequence(motion_sequence, CMD_MOTIONS);
+}
+
+static bool queue_shell_motion_sequence(const char *sequence, motion_cmd_t type)
+{
+    if (sequence == NULL) {
+        return false;
+    }
+    size_t len = strlen(sequence);
+    if (len == 0 || len >= MOTION_SEQUENCE_LEN) {
+        ESP_LOGE(TAG, "invalid motion sequence length");
+        return true;
+    }
+    strncpy(g_motion_sequence, sequence, len);
+    g_motion_sequence[len] = '\0';
+    g_estimate_time.motion_sequence = 0;
+
+    motion_cmd_msg_t msg = {
+        .type = type,
+        .arg_int = 0,
+        .arg_float = 0.0f,
+        .arg_name = {0},
+    };
+    return enqueue_motion_cmd_msg(&msg);
+}
+
+static void stop_spin_before_capture(void)
+{
+    if (!emm42_test_spin_active()) {
+        return;
+    }
+    gripper_request_stop();
+    for (int i = 0; i < 50; i++) {
+        if (!emm42_test_spin_active()) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+static void run_coupled_motion_sequence_from_shell(void)
+{
+    if (g_motion_sequence[0] == '\0') {
+        ESP_LOGE(TAG, "coupled motions aborted: empty motion sequence");
+        return;
+    }
+    ESP_LOGI(TAG, "gripper shell run coupled motions: %s", g_motion_sequence);
+    enable_all();
+    if (two_finger_clamp() != 0) {
+        const gripper_status_t *status = gripper_get_status();
+        if (status != NULL && status->result == GRIPPER_RESULT_FAIL_EMPTY_CLAMP) {
+            ESP_LOGW(TAG, "coupled motions continue after empty clamp to test arm/finger coupling: %s", g_motion_sequence);
+        } else {
+            ESP_LOGE(TAG, "coupled motions aborted: clamp failed");
+            return;
+        }
+    }
+    if (motions(g_motion_sequence) != 0) {
+        ESP_LOGE(TAG, "coupled motions failed: %s", g_motion_sequence);
+        return;
+    }
+    ESP_LOGI(TAG, "gripper shell coupled motions done: %s", g_motion_sequence);
+}
+
+static bool handle_gripper_shell_line(const char *line)
+{
+    if (line == NULL || line[0] == '\0') {
+        return false;
+    }
+    if (strcmp(line, "gh") == 0) {
+        return enqueue_motion_cmd(CMD_GRIPPER_HOME);
+    }
+    if (strcmp(line, "gr") == 0) {
+        return enqueue_motion_cmd(CMD_GRIPPER_RELEASE);
+    }
+    if (strcmp(line, "gp") == 0) {
+        return enqueue_motion_cmd(CMD_GRIPPER_PREPARE);
+    }
+    if (strcmp(line, "gc") == 0) {
+        return enqueue_motion_cmd(CMD_GRIPPER_CLAMP);
+    }
+    if (strncmp(line, "gm ", 3) == 0) {
+        const char *sequence = normalize_shell_motion_sequence(line + 3);
+        return queue_shell_motion_sequence(sequence, CMD_MOTIONS);
+    }
+    if (strncmp(line, "gf ", 3) == 0) {
+        return print_formula_motion_sequence(line + 3);
+    }
+    if (strncmp(line, "gx ", 3) == 0) {
+        return queue_formula_motion_sequence(line + 3);
+    }
+    int current_monitor_interval_ms = 100;
+    if (strcmp(line, "gi") == 0 || strcmp(line, "gcur") == 0 ||
+        sscanf(line, "gi %d", &current_monitor_interval_ms) == 1 ||
+        sscanf(line, "gcur %d", &current_monitor_interval_ms) == 1) {
+        if (motion_start_current_monitor(current_monitor_interval_ms) != 0) {
+            ESP_LOGE(TAG, "failed to start current monitor");
+        }
+        return true;
+    }
+    if (strcmp(line, "gstop") == 0) {
+        gripper_request_stop();
+        motion_stop_current_monitor();
+        return enqueue_motion_cmd(CMD_GRIPPER_STOP);
+    }
+    if (strcmp(line, "gpos") == 0) {
+        motion_log_positions();
+        return true;
+    }
+    if (strcmp(line, "1") == 0) {
+        stop_spin_before_capture();
+        if (gripper_capture_current_release_position() != 0) {
+            ESP_LOGE(TAG, "failed to capture release position");
+        }
+        gripper_dump_debug_state();
+        return true;
+    }
+    if (strcmp(line, "2") == 0) {
+        stop_spin_before_capture();
+        if (gripper_capture_current_clamp_position() != 0) {
+            ESP_LOGE(TAG, "failed to capture clamp position");
+        }
+        gripper_dump_debug_state();
+        return true;
+    }
+    char side[8] = {0};
+    char direction[8] = {0};
+    if (sscanf(line, "gspin %7s %7s", side, direction) == 2) {
+        motion_cmd_msg_t msg = {
+            .type = CMD_GRIPPER_SPIN,
+            .arg_int = 0,
+            .arg_float = 0.0f,
+            .arg_name = {0},
+        };
+        if ((strcmp(side, "r") == 0 || strcmp(side, "R") == 0) &&
+            (strcmp(direction, "cw") == 0 || strcmp(direction, "CW") == 0)) {
+            msg.arg_int = 1;
+        } else if ((strcmp(side, "r") == 0 || strcmp(side, "R") == 0) &&
+                   (strcmp(direction, "ccw") == 0 || strcmp(direction, "CCW") == 0)) {
+            msg.arg_int = 2;
+        } else if ((strcmp(side, "l") == 0 || strcmp(side, "L") == 0) &&
+                   (strcmp(direction, "cw") == 0 || strcmp(direction, "CW") == 0)) {
+            msg.arg_int = 3;
+        } else if ((strcmp(side, "l") == 0 || strcmp(side, "L") == 0) &&
+                   (strcmp(direction, "ccw") == 0 || strcmp(direction, "CCW") == 0)) {
+            msg.arg_int = 4;
+        } else {
+            ESP_LOGE(TAG, "invalid gspin usage, expected gspin <r|l> <cw|ccw>");
+            return true;
+        }
+        return enqueue_motion_cmd_msg(&msg);
+    }
+    if (sscanf(line, "gt %7s %7s", side, direction) == 2) {
+        const char *sequence = NULL;
+        if ((strcmp(side, "r") == 0 || strcmp(side, "R") == 0) &&
+            strcmp(direction, "+") == 0) {
+            sequence = "R+T";
+        } else if ((strcmp(side, "r") == 0 || strcmp(side, "R") == 0) &&
+                   strcmp(direction, "-") == 0) {
+            sequence = "R-T";
+        } else if ((strcmp(side, "r") == 0 || strcmp(side, "R") == 0) &&
+                   strcmp(direction, "*") == 0) {
+            sequence = "R*T";
+        } else if ((strcmp(side, "l") == 0 || strcmp(side, "L") == 0) &&
+                   strcmp(direction, "+") == 0) {
+            sequence = "L+T";
+        } else if ((strcmp(side, "l") == 0 || strcmp(side, "L") == 0) &&
+                   strcmp(direction, "-") == 0) {
+            sequence = "L-T";
+        } else if ((strcmp(side, "l") == 0 || strcmp(side, "L") == 0) &&
+                   strcmp(direction, "*") == 0) {
+            sequence = "L*T";
+        } else {
+            ESP_LOGE(TAG, "invalid gt usage, expected gt <r|l> <+|-|*>");
+            return true;
+        }
+        return queue_shell_motion_sequence(sequence, CMD_MOTIONS_DIRECT);
+    }
+    if (strcmp(line, "gstat") == 0 || strcmp(line, "gdump") == 0) {
+        gripper_dump_debug_state();
+        return true;
+    }
+    if (strcmp(line, "ghelp") == 0) {
+        print_gripper_shell_help();
+        return true;
+    }
+
+    int repeat_count = 0;
+    if (sscanf(line, "gcycle %d", &repeat_count) == 1) {
+        motion_cmd_msg_t msg = {
+            .type = CMD_GRIPPER_CYCLE,
+            .arg_int = repeat_count,
+            .arg_float = 0.0f,
+            .arg_name = {0},
+        };
+        return enqueue_motion_cmd_msg(&msg);
+    }
+
+    char name[32] = {0};
+    float value = 0.0f;
+    if (sscanf(line, "gset %31s %f", name, &value) == 2) {
+        motion_cmd_msg_t msg = {
+            .type = CMD_GRIPPER_SET_PARAM,
+            .arg_int = 0,
+            .arg_float = value,
+            .arg_name = {0},
+        };
+        strncpy(msg.arg_name, name, sizeof(msg.arg_name) - 1);
+        return enqueue_motion_cmd_msg(&msg);
+    }
+
+    ESP_LOGW(TAG, "unknown gripper shell command: %s", line);
+    print_gripper_shell_help();
+    return true;
+}
 
 // 从指定路径加载配置文件
 static int load_main_cfg(const char* file_path) {
@@ -346,7 +679,103 @@ static int load_main_cfg(const char* file_path) {
 
 // 将配置保存到指定路径（适用于SPIFFS文件系统）
 // 将配置保存到指定路径（适用于SPIFFS文件系统）
+static int spiffs_replace_file(const char *tmp_path, const char *dst_path);
+
 static int save_main_cfg(const char* file_path) {
+    char tmp_path[96];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", file_path);
+
+    FILE *src = fopen(file_path, "r");
+    if (!src) {
+        ESP_LOGE(TAG, "Failed to open file: %s", file_path);
+        return -1;
+    }
+
+    FILE *dst = fopen(tmp_path, "w");
+    if (!dst) {
+        ESP_LOGE(TAG, "Failed to open tmp file: %s", tmp_path);
+        fclose(src);
+        return -1;
+    }
+
+    bool marker_found = false;
+    char line[256];
+    while (fgets(line, sizeof(line), src)) {
+        if (fputs(line, dst) < 0) {
+            ESP_LOGE(TAG, "Failed to copy config prefix");
+            fclose(src);
+            fclose(dst);
+            remove(tmp_path);
+            return -1;
+        }
+        if (strstr(line, "DO NOT EDIT BELOW THIS LINE")) {
+            marker_found = true;
+            break;
+        }
+    }
+    fclose(src);
+
+    if (!marker_found) {
+        ESP_LOGE(TAG, "Marker not found in %s", file_path);
+        fclose(dst);
+        remove(tmp_path);
+        return -1;
+    }
+
+    if (fprintf(dst,
+                "# LED brightness\n"
+                "LED_BRIGHTNESS = %d\n"
+                "# Scramble sequence\n"
+                "SCRAMBLE_SEQUENCE = %s\n"
+                "# Cube color detection points\n"
+                "COLOR_DETECT_POINTS = ",
+                cfg.led_brightness,
+                cfg.scramble_sequence) < 0) {
+        fclose(dst);
+        remove(tmp_path);
+        return -1;
+    }
+
+    for (int i = 0; i < 6; i++) {
+        if (i > 0 && fprintf(dst, ", ") < 0) {
+            fclose(dst);
+            remove(tmp_path);
+            return -1;
+        }
+        if (fprintf(dst, "{%d, %d}",
+                    cfg.color_detect_points[i].x,
+                    cfg.color_detect_points[i].y) < 0) {
+            fclose(dst);
+            remove(tmp_path);
+            return -1;
+        }
+    }
+
+    if (fprintf(dst, "\n") < 0 || fflush(dst) != 0) {
+        ESP_LOGE(TAG, "Failed to flush tmp config: %s", tmp_path);
+        fclose(dst);
+        remove(tmp_path);
+        return -1;
+    }
+
+    if (fclose(dst) != 0) {
+        ESP_LOGE(TAG, "Failed to close tmp config: %s", tmp_path);
+        remove(tmp_path);
+        return -1;
+    }
+
+    if (spiffs_replace_file(tmp_path, file_path) != 0) {
+        ESP_LOGE(TAG, "Failed to replace config: %s", file_path);
+        remove(tmp_path);
+        return -1;
+    }
+
+    ESP_LOGI(TAG, "Config updated: %s", file_path);
+    return 0;
+}
+
+#if 0
+static int save_main_cfg_legacy(const char* file_path) {
     // 1. 只读模式打开文件查找标记位置并计算尾部长度
     FILE *fp = fopen(file_path, "r");
     if (!fp) {
@@ -461,6 +890,7 @@ static int save_main_cfg(const char* file_path) {
     ESP_LOGI(TAG, "Config updated: %s", file_path);
     return 0;
 }
+#endif
 
 static void wifi_event_handler(void* arg, esp_event_base_t event_base,
                                     int32_t event_id, void* event_data)
@@ -742,11 +1172,11 @@ static bool check_restore_key_press(void)
 
 
 // -------------------------------------- 颜色识别代码 -------------------------------------- 
-const uint8_t index_mapping[54] = {
-    6,3,0,7,4,1,8,5,2,
-    47,50,53,46,49,52,45,48,51,
-    17,16,15,14,13,12,11,10,9,
-    26,25,24,23,22,21,20,19,18,
+static const uint8_t index_mapping[54] = {
+    2,5,8,1,4,7,0,3,6,
+    20,23,26,19,22,25,18,21,24,
+    9,10,11,12,13,14,15,16,17,
+    45,46,47,48,49,50,51,52,53,
     38,41,44,37,40,43,36,39,42,
     27,28,29,30,31,32,33,34,35
 };
@@ -786,7 +1216,9 @@ static esp_err_t stream_handler(httpd_req_t *req)
             break;
         }
     }
-    return res;
+    // Browser refresh/reconnect closes the MJPEG stream socket. Treat that as a
+    // normal stream end so the URI layer does not log it as a handler failure.
+    return ESP_OK;
 }
 
 // 只挂载SPIFFS不加载文件
@@ -1164,7 +1596,14 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
         }
         // 保存坐标
         else if (strcmp((char *)ws_pkt.payload, "save") == 0) {
-            save_main_cfg(MAIN_CFG_PATH);
+            int save_ret = save_main_cfg(MAIN_CFG_PATH);
+            const char *reply = (save_ret == 0) ? "save_ok" : "save_fail";
+            httpd_ws_frame_t ws_pkt_resp = {
+                .payload = (uint8_t *)reply,
+                .len = strlen(reply),
+                .type = HTTPD_WS_TYPE_TEXT
+            };
+            httpd_ws_send_frame(req, &ws_pkt_resp);
         } 
         // 处理坐标更新消息
         else if (strncmp((char *)ws_pkt.payload, "update_pos:", 11) == 0) {
@@ -1278,47 +1717,42 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
         }
         // 测试运动控制
         else if (strcmp((char *)ws_pkt.payload, "disable_all") == 0) {
-            motion_cmd_t cmd = CMD_DISABLE_ALL;
-            xQueueSend(motion_cmd_queue, &cmd, 0);
+            ESP_LOGI(TAG, "web command: disable_all");
+            enqueue_motion_cmd(CMD_DISABLE_ALL);
         }
         else if (strcmp((char *)ws_pkt.payload, "enable_all") == 0) {
-            motion_cmd_t cmd = CMD_ENABLE_ALL;
-            xQueueSend(motion_cmd_queue, &cmd, 0);
+            ESP_LOGI(TAG, "web command: enable_all");
+            enqueue_motion_cmd(CMD_ENABLE_ALL);
         }
         else if (strcmp((char *)ws_pkt.payload, "clamp_cube") == 0) {
-            motion_cmd_t cmd = CMD_CLAMP_CUBE;
-            xQueueSend(motion_cmd_queue, &cmd, 0);
+            ESP_LOGI(TAG, "web command: gc");
+            enqueue_motion_cmd(CMD_GRIPPER_CLAMP);
         }
         else if (strcmp((char *)ws_pkt.payload, "release_cube") == 0) {
-            motion_cmd_t cmd = CMD_RELEASE_CUBE;
-            xQueueSend(motion_cmd_queue, &cmd, 0);
+            ESP_LOGI(TAG, "web command: gr");
+            enqueue_motion_cmd(CMD_GRIPPER_RELEASE);
         }
         else if (strcmp((char *)ws_pkt.payload, "go_home") == 0) {
-            motion_cmd_t cmd = CMD_GO_HOME;
-            xQueueSend(motion_cmd_queue, &cmd, 0);
+            ESP_LOGI(TAG, "web command: gh");
+            enqueue_motion_cmd(CMD_GRIPPER_HOME);
         }
-        else if (strncmp((char *)ws_pkt.payload, "emm42_jog:", 10) == 0) {
-            int node = 0;
-            char dir[8] = {0};
-            if (sscanf((char *)ws_pkt.payload + 10, "%d:%7s", &node, dir) == 2 &&
-                node >= 1 && node <= 4 &&
-                (strcmp(dir, "cw") == 0 || strcmp(dir, "ccw") == 0)) {
-                g_emm42_jog_node = node;
-                g_emm42_jog_cw = strcmp(dir, "cw") == 0;
-                motion_cmd_t cmd = CMD_EMM42_JOG;
-                xQueueSend(motion_cmd_queue, &cmd, 0);
-            } else {
-                ESP_LOGE(TAG, "Invalid Emm42 jog command: %s", ws_pkt.payload);
-            }
+        else if (strcmp((char *)ws_pkt.payload, "prepare_cube") == 0) {
+            ESP_LOGI(TAG, "web command: gp");
+            enqueue_motion_cmd(CMD_GRIPPER_PREPARE);
         }
-        else if (strcmp((char *)ws_pkt.payload, "emm42_sync_test") == 0) {
-            motion_cmd_t cmd = CMD_EMM42_SYNC_TEST;
-            xQueueSend(motion_cmd_queue, &cmd, 0);
+        else if (strcmp((char *)ws_pkt.payload, "reset_capture") == 0) {
+            ESP_LOGI(TAG, "web command: reset_capture");
+            atomic_store(&g_capture_reset, true);
         }
         else if (strcmp((char *)ws_pkt.payload, "restore") == 0) {
-            if(cfg.auto_cube_detect == CUBE_DETECT_MANUAL &&
-               atomic_load(&g_camera_state) == STATE_DETECTING){
+            int state = atomic_load(&g_camera_state);
+            if(!atomic_load(&g_cube_clamped)){
+                ESP_LOGW(TAG, "web restore ignored: cube is not clamped");
+            } else if(state <= STATE_STABILIZING){
+                ESP_LOGI(TAG, "web command: restore requested");
                 atomic_store(&g_restore, true);
+            } else {
+                ESP_LOGW(TAG, "web restore ignored: camera_state=%d", state);
             }
         }
         else if (strncmp((char *)ws_pkt.payload, "scramble:", 9) == 0) {
@@ -1334,6 +1768,15 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
                 ESP_LOGE(TAG, "打乱序列过长");
             }
             save_main_cfg(MAIN_CFG_PATH);
+            int state = atomic_load(&g_camera_state);
+            if(!atomic_load(&g_cube_clamped)){
+                ESP_LOGW(TAG, "web scramble saved but not started: cube is not clamped");
+            } else if(state <= STATE_STABILIZING){
+                ESP_LOGI(TAG, "web command: scramble requested sequence=%s", cfg.scramble_sequence);
+                atomic_store(&g_restore, true);
+            } else {
+                ESP_LOGW(TAG, "web scramble saved but not started: camera_state=%d", state);
+            }
         }else if (strncmp((char *)ws_pkt.payload, "get_scramble", 12) == 0) {
             char response[256];
             snprintf(response, sizeof(response), "scramble_sequence:%s", cfg.scramble_sequence);
@@ -1351,8 +1794,7 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
                 strncpy(g_motion_sequence, sequence, len);
                 g_motion_sequence[len] = '\0';
                 g_estimate_time.motion_sequence = 0;
-                motion_cmd_t cmd = CMD_MOTIONS;
-                xQueueSend(motion_cmd_queue, &cmd, 0);
+                enqueue_motion_cmd(CMD_MOTIONS);
             } else {
                 ESP_LOGE(TAG, "动作序列过长");
             }
@@ -1481,33 +1923,126 @@ void motion_task(void *arg)
     bool emm42_ready = emm42_test_id_scan() == 0;
     ESP_LOGW(TAG, "EMM42 safe test step 04 ready=%d", emm42_ready);
     while (1) {
-        motion_cmd_t cmd;
-        if (xQueueReceive(motion_cmd_queue, &cmd, pdMS_TO_TICKS(1000)) != pdPASS) {
+        motion_cmd_msg_t msg;
+        if (xQueueReceive(motion_cmd_queue, &msg, pdMS_TO_TICKS(1000)) != pdPASS) {
             continue;
         }
         if (!emm42_ready) {
             ESP_LOGE(TAG, "Emm42 step 04 ignored command because ID scan failed.");
             continue;
         }
-        if (cmd == CMD_EMM42_JOG) {
-            emm42_test_single_axis_jog(g_emm42_jog_node, g_emm42_jog_cw);
-        } else if (cmd == CMD_EMM42_SYNC_TEST && EMM42_SAFE_TEST_STEP >= 5) {
-            emm42_test_broadcast_sync();
-        } else if (cmd == CMD_ENABLE_ALL && EMM42_SAFE_TEST_STEP >= 6) {
+        if (msg.type == CMD_ENABLE_ALL && EMM42_SAFE_TEST_STEP >= 6) {
             enable_all();
-        } else if (cmd == CMD_GO_HOME && EMM42_SAFE_TEST_STEP >= 6) {
+            atomic_store(&g_motor_enable, atomic_load(&g_cube_clamped));
+        } else if (msg.type == CMD_GO_HOME && EMM42_SAFE_TEST_STEP >= 6) {
             motion_reset_all();
-            if (cmd_zero() != 0) {
+            if (cmd_zero() == 0) {
+                atomic_store(&g_cube_clamped, false);
+                atomic_store(&g_motor_enable, false);
+            } else {
                 emm42_test_disable_all();
+                atomic_store(&g_cube_clamped, false);
+                atomic_store(&g_motor_enable, false);
             }
-        } else if (cmd == CMD_RELEASE_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
+        } else if (msg.type == CMD_RELEASE_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
             emm42_test_finger_release();
-        } else if (cmd == CMD_CLAMP_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
-            emm42_test_finger_clamp();
-        } else if (cmd == CMD_DISABLE_ALL) {
+            atomic_store(&g_cube_clamped, false);
+            atomic_store(&g_motor_enable, false);
+        } else if (msg.type == CMD_CLAMP_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
+            if (emm42_test_finger_clamp() == 0) {
+                atomic_store(&g_cube_clamped, true);
+                atomic_store(&g_motor_enable, true);
+            }
+        } else if (msg.type == CMD_DISABLE_ALL) {
             emm42_test_disable_all();
+            atomic_store(&g_cube_clamped, false);
+            atomic_store(&g_motor_enable, false);
+        } else if (msg.type == CMD_GRIPPER_HOME) {
+            motion_reset_all();
+            if (cmd_zero() == 0) {
+                atomic_store(&g_cube_clamped, false);
+                atomic_store(&g_motor_enable, false);
+                two_finger_init();
+            } else {
+                emm42_test_disable_all();
+                atomic_store(&g_cube_clamped, false);
+                atomic_store(&g_motor_enable, false);
+            }
+        } else if (msg.type == CMD_GRIPPER_RELEASE) {
+            atomic_store(&g_cube_clamped, false);
+            atomic_store(&g_motor_enable, false);
+            two_finger_init();
+        } else if (msg.type == CMD_GRIPPER_PREPARE) {
+            atomic_store(&g_cube_clamped, false);
+            atomic_store(&g_motor_enable, false);
+            two_finger_prepare();
+        } else if (msg.type == CMD_GRIPPER_CLAMP) {
+            if (two_finger_clamp() == 0) {
+                atomic_store(&g_cube_clamped, true);
+                atomic_store(&g_motor_enable, true);
+            }
+        } else if (msg.type == CMD_GRIPPER_CYCLE) {
+            atomic_store(&g_motor_enable, true);
+            gripper_clear_stop_request();
+            gripper_repeat(msg.arg_int, true);
+        } else if (msg.type == CMD_GRIPPER_SET_PARAM) {
+            if (gripper_set_debug_param(msg.arg_name, msg.arg_float) != 0) {
+                ESP_LOGE(TAG, "invalid gripper param %s=%.3f", msg.arg_name, msg.arg_float);
+            }
+            gripper_dump_debug_state();
+        } else if (msg.type == CMD_GRIPPER_STOP) {
+            gripper_request_stop();
+            motion_stop_current_monitor();
+            gripper_dump_debug_state();
+        } else if (msg.type == CMD_GRIPPER_SPIN) {
+            switch (msg.arg_int) {
+                case 1:
+                    emm42_test_finger_spin(1, true);
+                    break;
+                case 2:
+                    emm42_test_finger_spin(1, false);
+                    break;
+                case 3:
+                    emm42_test_finger_spin(3, true);
+                    break;
+                case 4:
+                    emm42_test_finger_spin(3, false);
+                    break;
+                default:
+                    ESP_LOGE(TAG, "invalid gripper spin selector=%d", msg.arg_int);
+                    break;
+            }
+        } else if (msg.type == CMD_MOTIONS) {
+            atomic_store(&g_motor_enable, true);
+            run_coupled_motion_sequence_from_shell();
+        } else if (msg.type == CMD_MOTIONS_DIRECT) {
+            ESP_LOGI(TAG, "gripper shell run direct motions: %s", g_motion_sequence);
+            enable_all();
+            atomic_store(&g_motor_enable, true);
+            if (motion_run_direct_sequence(g_motion_sequence) != 0) {
+                ESP_LOGE(TAG, "direct motions failed: %s", g_motion_sequence);
+            }
+        } else if (msg.type == CMD_FLIP_TO_FACE_2) {
+            enable_all();
+            atomic_store(&g_motor_enable, true);
+            if (two_finger_clamp() != 0) {
+                ESP_LOGE(TAG, "camera flip to face 2 aborted: clamp failed");
+                atomic_store(&g_motor_error, true);
+            } else if (motions(CAMERA_FLIP_SEQUANCE_1) != 0) {
+                ESP_LOGE(TAG, "camera flip to face 2 failed: %s", CAMERA_FLIP_SEQUANCE_1);
+                atomic_store(&g_motor_error, true);
+            }
+            atomic_store(&g_flip_completed, true);
+        } else if (msg.type == CMD_FLIP_TO_FACE_3) {
+            enable_all();
+            atomic_store(&g_motor_enable, true);
+            if (motions(CAMERA_FLIP_SEQUANCE_2) != 0) {
+                ESP_LOGE(TAG, "camera flip to face 3 failed: %s", CAMERA_FLIP_SEQUANCE_2);
+                atomic_store(&g_motor_error, true);
+            }
+            atomic_store(&g_flip_completed, true);
         } else {
-            ESP_LOGW(TAG, "Emm42 step 04 only accepts single-axis jog and disable commands.");
+            ESP_LOGW(TAG, "Emm42 step 04 only accepts jog, gripper debug, camera flips, direct motions, coupled motions, and disable commands.");
         }
     }
 #endif
@@ -1542,8 +2077,8 @@ void motion_task(void *arg)
     while (1)
     {
         atomic_store(&g_motor_enable, motor_enable);
-        motion_cmd_t cmd;
-        if (xQueueReceive(motion_cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdPASS){
+        motion_cmd_msg_t msg;
+        if (xQueueReceive(motion_cmd_queue, &msg, pdMS_TO_TICKS(100)) != pdPASS){
             // 空闲时自动查询电机角度
             if(motor_ready){
                 print_pos();
@@ -1554,7 +2089,7 @@ void motion_task(void *arg)
         if(!motor_ready){
             continue;
         }
-        switch (cmd) {
+        switch (msg.type) {
             case CMD_DISABLE_ALL: 
                 disable_all();
                 motor_enable = false;
@@ -1605,6 +2140,14 @@ void motion_task(void *arg)
                     atomic_store(&g_flip_completed, true);
                 }
                 break;
+            case CMD_MOTIONS_DIRECT:
+                if (motor_enable) {
+                    if (motion_run_direct_sequence(g_motion_sequence) != 0) {
+                        atomic_store(&g_motor_error, true);
+                    }
+                    atomic_store(&g_flip_completed, true);
+                }
+                break;
             case CMD_FLIP_TO_FACE_2:
                 if(motor_enable){
                     two_finger_clamp();
@@ -1626,8 +2169,36 @@ void motion_task(void *arg)
                     atomic_store(&g_flip_completed, true);
                 }
                 break;
+            case CMD_GRIPPER_HOME:
+                motion_reset_all();
+                if (cmd_zero() == 0) {
+                    two_finger_init();
+                }
+                break;
+            case CMD_GRIPPER_RELEASE:
+                two_finger_init();
+                break;
+            case CMD_GRIPPER_PREPARE:
+                two_finger_prepare();
+                break;
+            case CMD_GRIPPER_CLAMP:
+                two_finger_clamp();
+                break;
+            case CMD_GRIPPER_CYCLE:
+                gripper_clear_stop_request();
+                gripper_repeat(msg.arg_int, true);
+                break;
+            case CMD_GRIPPER_SET_PARAM:
+                gripper_set_debug_param(msg.arg_name, msg.arg_float);
+                gripper_dump_debug_state();
+                break;
+            case CMD_GRIPPER_STOP:
+                gripper_request_stop();
+                motion_stop_current_monitor();
+                gripper_dump_debug_state();
+                break;
             default:
-                ESP_LOGW(TAG, "未知指令: %d", cmd);
+                ESP_LOGW(TAG, "unknown motion command: %d", msg.type);
                 break;
         }
     }
@@ -1721,6 +2292,9 @@ static void get_color(uint8_t *img, int width, int height, uint8_t output_buffer
         output_buffer[i][0] = dominant_h;
         output_buffer[i][1] = dominant_s;
         output_buffer[i][2] = dominant_v;
+        if ((i % 3) == 2) {
+            vTaskDelay(1);
+        }
     }
 }
 // RGB565转grey
@@ -1743,17 +2317,33 @@ typedef enum{
     FACE_2 = 18,
     FACE_3 = 36
 }cube_face_t;
+
+static char sticker_face_name(uint8_t sticker_index)
+{
+    static const char names[6] = {'U', 'R', 'F', 'D', 'L', 'B'};
+    return names[sticker_index / 9];
+}
+
+static void log_capture_group_mapping(cube_face_t face, const uint8_t color_data[18][3])
+{
+    int base = (int)face;
+    uint8_t first_center_index = index_mapping[base + 4];
+    uint8_t second_center_index = index_mapping[base + 13];
+
+    ESP_LOGW(TAG,
+             "[capture-map] group=%d first9->%c center_idx=%u hsv=(%u,%u,%u) second9->%c center_idx=%u hsv=(%u,%u,%u)",
+             base / 18 + 1,
+             sticker_face_name(first_center_index),
+             first_center_index,
+             color_data[4][0], color_data[4][1], color_data[4][2],
+             sticker_face_name(second_center_index),
+             second_center_index,
+             color_data[13][0], color_data[13][1], color_data[13][2]);
+}
+
 static void update_g_color_data(cube_face_t face, const uint8_t color_data[18][3])
 {
     // 色块映射表
-    const uint8_t index_mapping[54] = {
-        6, 3, 0, 7, 4, 1, 8, 5, 2,
-        47,50,53,46,49,52,45,48,51,
-        17,16,15,14,13,12,11,10,9,
-        26,25,24,23,22,21,20,19,18,
-        38,41,44,37,40,43,36,39,42,
-        27,28,29,30,31,32,33,34,35
-    };
     for (int i = 0; i < 18; i++) {
         // 查询存放的位置
         int index = index_mapping[i + (int)face];
@@ -1762,6 +2352,76 @@ static void update_g_color_data(cube_face_t face, const uint8_t color_data[18][3
         g_color_data[index][1] = color_data[i][1];
         g_color_data[index][2] = color_data[i][2];
     }
+}
+
+static void log_cube_facelets_debug(const char *facelets)
+{
+    if (facelets == NULL || strlen(facelets) < 54) {
+        ESP_LOGW(TAG, "[cube] invalid facelets for debug log");
+        return;
+    }
+
+    static const char face_names[6] = {'U', 'R', 'F', 'D', 'L', 'B'};
+    for (int face = 0; face < 6; face++) {
+        char face_buf[10] = {0};
+        memcpy(face_buf, facelets + face * 9, 9);
+        ESP_LOGI(TAG, "[cube] %c=%s center=%c",
+                 face_names[face], face_buf, face_buf[4]);
+    }
+
+    static const char *edge_names[12] = {
+        "UR", "UF", "UL", "UB",
+        "DR", "DF", "DL", "DB",
+        "FR", "FL", "BL", "BR",
+    };
+    static const uint8_t edge_index[12][2] = {
+        {5, 10}, {7, 19}, {3, 37}, {1, 46},
+        {32, 16}, {28, 25}, {30, 43}, {34, 52},
+        {23, 12}, {21, 41}, {50, 39}, {48, 14},
+    };
+    static const char *corner_names[8] = {
+        "URF", "UFL", "ULB", "UBR",
+        "DFR", "DLF", "DBL", "DRB",
+    };
+    static const uint8_t corner_index[8][3] = {
+        {8, 9, 20}, {6, 18, 38}, {0, 36, 47}, {2, 45, 11},
+        {29, 26, 15}, {27, 44, 24}, {33, 53, 42}, {35, 17, 51},
+    };
+
+    char edge_buf[96] = {0};
+    size_t used = 0;
+    for (int i = 0; i < 12; i++) {
+        int written = snprintf(edge_buf + used,
+                               sizeof(edge_buf) - used,
+                               "%s=%c%c%s",
+                               edge_names[i],
+                               facelets[edge_index[i][0]],
+                               facelets[edge_index[i][1]],
+                               i == 11 ? "" : " ");
+        if (written < 0 || (size_t)written >= sizeof(edge_buf) - used) {
+            break;
+        }
+        used += (size_t)written;
+    }
+    ESP_LOGI(TAG, "[cube] edges %s", edge_buf);
+
+    char corner_buf[96] = {0};
+    used = 0;
+    for (int i = 0; i < 8; i++) {
+        int written = snprintf(corner_buf + used,
+                               sizeof(corner_buf) - used,
+                               "%s=%c%c%c%s",
+                               corner_names[i],
+                               facelets[corner_index[i][0]],
+                               facelets[corner_index[i][1]],
+                               facelets[corner_index[i][2]],
+                               i == 7 ? "" : " ");
+        if (written < 0 || (size_t)written >= sizeof(corner_buf) - used) {
+            break;
+        }
+        used += (size_t)written;
+    }
+    ESP_LOGI(TAG, "[cube] corners %s", corner_buf);
 }
 
 static int run_solve(const char facelets[55], char *motion_sequence, int motion_sequence_len)
@@ -1773,16 +2433,20 @@ static int run_solve(const char facelets[55], char *motion_sequence, int motion_
     char result[SCRAMBLE_SEQUENCE_LEN] = {0};        // 存储魔方还原公式，128B
     int try_count = 0;                               // 调用SearchNext的计数
     int shortest_try_count = 0;                      // 最短机械步骤出现在哪一次SearchNext调用
-    int total_time = 0;                              // 预估的机械步骤耗时
+    int total_time = -1;                             // 预估的机械步骤耗时
     char *motion_temp = malloc(motion_sequence_len); // 暂存的机械步骤，1KB
     int length = 0;                                  // 魔方还原公式的长度
     memset(search, 0, sizeof(Search));
 
     // 搜索第一个解法
+    log_cube_facelets_debug(facelets);
     length = SearchSolution(search, result, facelets, 22, 500, 1);
     if(length >= 0){
         ESP_LOGI(TAG, "SearchSolution: %s (length = %d)", result, length);
         total_time = solution_to_motion("RU", result, motion_sequence);
+        if (total_time < 0) {
+            motion_sequence[0] = '\0';
+        }
         // 如果剩余时间充足，尝试寻找更短的解法
         while (1) {
             int elapsed_us = esp_timer_get_time() - time_start;
@@ -1794,9 +2458,12 @@ static int run_solve(const char facelets[55], char *motion_sequence, int motion_
             if(ret >= 0){
                 ESP_LOGI(TAG, "SearchNext try_count=%d: %s (length = %d)", try_count, result, ret);
                 int new_time = solution_to_motion("RU", result, motion_temp);
+                if (new_time < 0 || motion_temp[0] == '\0') {
+                    continue;
+                }
                 length = ret;
                 // 如果找到的新步骤，总耗时更短(魔方还原公式length短的解法，total_time不一定更短)
-                if(new_time <= total_time){
+                if(total_time < 0 || new_time <= total_time){
                     total_time = new_time;
                     strncpy(motion_sequence, motion_temp, motion_sequence_len - 1);
                     motion_sequence[motion_sequence_len - 1] = '\0';
@@ -2014,7 +2681,14 @@ static int receive_host_command(char *buf, int *sequence_time, int buf_size)
         }
         
         // 批量读取数据（非阻塞）
-        int bytes_read = usb_serial_jtag_read_bytes(read_buffer, sizeof(read_buffer), 0);
+        int bytes_read = 0;
+        if (g_usb_pending_after_host_switch_len > 0) {
+            bytes_read = g_usb_pending_after_host_switch_len;
+            memcpy(read_buffer, g_usb_pending_after_host_switch, bytes_read);
+            g_usb_pending_after_host_switch_len = 0;
+        } else {
+            bytes_read = usb_serial_jtag_read_bytes(read_buffer, sizeof(read_buffer), 0);
+        }
         if (bytes_read > 0) {
             // 处理本次读取的数据块
             for (int i = 0; i < bytes_read; i++) {
@@ -2062,6 +2736,50 @@ static int receive_host_command(char *buf, int *sequence_time, int buf_size)
     }
 }
 
+static void poll_usb_gripper_shell(bool *run_solve_local, int *run_solve_local_char_cnt)
+{
+    static char line_buffer[128] = {0};
+    static int line_len = 0;
+    uint8_t read_buffer[64];
+    int bytes_read = usb_serial_jtag_read_bytes(read_buffer, sizeof(read_buffer), 0);
+    for (int i = 0; i < bytes_read; i++) {
+        char ch = (char)read_buffer[i];
+        if (*run_solve_local && ch == '#') {
+            if (++(*run_solve_local_char_cnt) == 3) {
+                ESP_LOGI(TAG, "enter host run_solve mode");
+                *run_solve_local = false;
+                g_usb_pending_after_host_switch_len = bytes_read - i - 1;
+                if (g_usb_pending_after_host_switch_len > 0) {
+                    memcpy(g_usb_pending_after_host_switch, &read_buffer[i + 1], g_usb_pending_after_host_switch_len);
+                }
+                line_len = 0;
+                continue;
+            }
+        } else if (*run_solve_local) {
+            *run_solve_local_char_cnt = 0;
+        }
+
+        if (!(*run_solve_local)) {
+            continue;
+        }
+
+        if (ch == '\r' || ch == '\n') {
+            if (line_len > 0) {
+                line_buffer[line_len] = '\0';
+                handle_gripper_shell_line(line_buffer);
+                line_len = 0;
+            }
+            continue;
+        }
+        if (line_len < (int)sizeof(line_buffer) - 1) {
+            line_buffer[line_len++] = ch;
+        } else {
+            ESP_LOGW(TAG, "gripper shell line too long, dropped");
+            line_len = 0;
+        }
+    }
+}
+
 static void camera_task(void *arg) 
 {
     int ae_level = cfg.camera_ae_level;
@@ -2103,17 +2821,24 @@ static void camera_task(void *arg)
         // 连续收到3个‘#’，进入上位机计算模式
         // 并且通过ESP_LOGI输出特定的字符串，通知上位机
         // getchar是阻塞的，用不了，需要使用底层的usb_serial_jtag_read_bytes函数
-        int ch;
-        if(run_solve_local && usb_serial_jtag_read_bytes(&ch, 1, 0) == 1){
-            ESP_LOGI(TAG, "usb_serial_jtag_read_bytes: %c", ch);
-            if(ch == '#'){
-                if(++run_solve_local_char_cnt == 3){
-                    ESP_LOGI(TAG, "enter host run_solve mode");
-                    run_solve_local = false;
-                }
-            }else{
-                run_solve_local_char_cnt = 0;
+        poll_usb_gripper_shell(&run_solve_local, &run_solve_local_char_cnt);
+        if (atomic_exchange(&g_capture_reset, false)) {
+            ESP_LOGW(TAG, "reset cube capture state");
+            memset(g_color_data, 0, sizeof(g_color_data));
+            memset(color_data_prev, 0, sizeof(color_data_prev));
+            memset(color_data_current, 0, sizeof(color_data_current));
+            for (int i = 0; i < 54; i++) {
+                g_cube_str[i] = '?';
             }
+            g_cube_str[54] = '\0';
+            g_motion_sequence[0] = '\0';
+            frame_counter = 0;
+            time_start = 0;
+            atomic_store(&g_restore, false);
+            atomic_store(&g_motor_error, false);
+            atomic_store(&g_flip_completed, true);
+            atomic_store(&g_time_cost_us, 0);
+            state = STATE_DETECTING;
         }
         if(ae_level != cfg.camera_ae_level) {
             ae_level = cfg.camera_ae_level;
@@ -2164,12 +2889,19 @@ static void camera_task(void *arg)
             ESP_LOGI(TAG, "已采集背景色");
             state = STATE_DETECTING;
         }else if(state == STATE_DETECTING){
-            if(cfg.auto_cube_detect != CUBE_DETECT_MANUAL){
+            if(check_restore_key_press()){
+                ESP_LOGI(TAG, "manual/web trigger cube capture");
+                get_color(rgb565_out_buf, width, height, color_data_current);
+                update_g_color_data(FACE_1, color_data_current);
+                memcpy(color_data_prev, color_data_current, sizeof(color_data_current));
+                frame_counter = 1;
+                state = STATE_CAPTURE_FACE_1;
+                time_start = esp_timer_get_time();
+            }else if(cfg.auto_cube_detect != CUBE_DETECT_MANUAL){
                 // 解除堵转报错
                 if(atomic_load(&g_motor_error) == true){
                     atomic_store(&g_motor_error, false);
-                    motion_cmd_t cmd = CMD_GO_HOME;
-                    xQueueSend(motion_cmd_queue, &cmd, 0);
+                    enqueue_motion_cmd(CMD_GO_HOME);
                     continue;
                 }
                 // 检测魔方放置
@@ -2268,17 +3000,20 @@ static void camera_task(void *arg)
                 }
             }
             frame_counter++;
-            if(equal_count == 18){
+            if(equal_count == 18 && frame_counter >= CAMERA_CAPTURE_STABLE_FRAMES){
+                log_capture_group_mapping(FACE_1, color_data_current);
                 ESP_LOGI(TAG, "时间点%.3fs, 完成第1组颜色信息的采集，共对比图像%d帧", 1e-6f * (esp_timer_get_time() - time_start), frame_counter);
                 frame_counter = 0;
                 // 发送魔方翻转指令
                 atomic_store(&g_flip_completed, false);
-                motion_cmd_t cmd = CMD_FLIP_TO_FACE_2;
-                xQueueSend(motion_cmd_queue, &cmd, 0);
+                enqueue_motion_cmd(CMD_FLIP_TO_FACE_2);
                 state = STATE_FLIP_TO_FACE_2;
             }else{
                 ESP_LOGI(TAG, "equal_count = %d", equal_count);
                 memcpy(color_data_prev, color_data_current, sizeof(color_data_current));
+                if (equal_count != 18) {
+                    frame_counter = 0;
+                }
             }
             atomic_store(&g_time_cost_us, (int)(esp_timer_get_time() - time_start));
         }else if(state == STATE_FLIP_TO_FACE_2){
@@ -2286,7 +3021,7 @@ static void camera_task(void *arg)
             update_g_color_data(FACE_2, color_data_current);
             if(atomic_load(&g_flip_completed) == true){
                  memcpy(color_data_prev, color_data_current, sizeof(color_data_current));
-                 frame_counter = 1;
+                 frame_counter = 0;
                  state = STATE_CAPTURE_FACE_2;
             }
             atomic_store(&g_time_cost_us, (int)(esp_timer_get_time() - time_start));
@@ -2300,17 +3035,20 @@ static void camera_task(void *arg)
                 }
             }
             frame_counter++;
-            if(equal_count == 18){
+            if(equal_count == 18 && frame_counter >= CAMERA_CAPTURE_STABLE_FRAMES){
+                log_capture_group_mapping(FACE_2, color_data_current);
                 ESP_LOGI(TAG, "时间点%.3fs, 完成第2组颜色信息的采集，共对比图像%d帧", 1e-6f * (esp_timer_get_time() - time_start), frame_counter);
                 frame_counter = 0;
                 // 发送魔方翻转指令
                 atomic_store(&g_flip_completed, false);
-                motion_cmd_t cmd = CMD_FLIP_TO_FACE_3;
-                xQueueSend(motion_cmd_queue, &cmd, 0);
+                enqueue_motion_cmd(CMD_FLIP_TO_FACE_3);
                 state = STATE_FLIP_TO_FACE_3;
             }else{
                 ESP_LOGI(TAG, "equal_count = %d", equal_count);
                 memcpy(color_data_prev, color_data_current, sizeof(color_data_current));
+                if (equal_count != 18) {
+                    frame_counter = 0;
+                }
             }
             atomic_store(&g_time_cost_us, (int)(esp_timer_get_time() - time_start));
         }else if(state == STATE_FLIP_TO_FACE_3){
@@ -2318,7 +3056,7 @@ static void camera_task(void *arg)
             update_g_color_data(FACE_3, color_data_current);
             if(atomic_load(&g_flip_completed) == true){
                  memcpy(color_data_prev, color_data_current, sizeof(color_data_current));
-                 frame_counter = 1;
+                 frame_counter = 0;
                  state = STATE_CAPTURE_FACE_3;
             }
             atomic_store(&g_time_cost_us, (int)(esp_timer_get_time() - time_start));
@@ -2332,7 +3070,8 @@ static void camera_task(void *arg)
                 }
             }
             frame_counter++;
-            if(equal_count == 18){
+            if(equal_count == 18 && frame_counter >= CAMERA_CAPTURE_STABLE_FRAMES){
+                log_capture_group_mapping(FACE_3, color_data_current);
                 ESP_LOGI(TAG, "时间点%.3fs, 完成第3组颜色信息的采集，共对比图像%d帧", 1e-6f * (esp_timer_get_time() - time_start), frame_counter);
                 frame_counter = 0;
                 char white_green_pos[3];
@@ -2355,26 +3094,30 @@ static void camera_task(void *arg)
                             }
                         }
                     }
-                    if(cfg.auto_cube_detect != CUBE_DETECT_ONLY_CAPTURE_FACE){
+                    if(g_estimate_time.motion_sequence < 0 || g_motion_sequence[0] == '\0') {
+                        ESP_LOGE(TAG, "motion sequence generation failed, release cube instead of running empty motions");
+                        atomic_store(&g_flip_completed, false);
+                        enqueue_motion_cmd(CMD_RELEASE_CUBE);
+                    }else if(cfg.auto_cube_detect != CUBE_DETECT_ONLY_CAPTURE_FACE){
                         // 发送魔方还原指令
                         atomic_store(&g_flip_completed, false);
-                        motion_cmd_t cmd = CMD_MOTIONS;
-                        xQueueSend(motion_cmd_queue, &cmd, 0);
+                        enqueue_motion_cmd(CMD_MOTIONS);
                     }else{
                         atomic_store(&g_flip_completed, false);
-                        motion_cmd_t cmd = CMD_RELEASE_CUBE;
-                        xQueueSend(motion_cmd_queue, &cmd, 0);
+                        enqueue_motion_cmd(CMD_RELEASE_CUBE);
                     }
                 }else{
                     atomic_store(&g_flip_completed, false);
-                    motion_cmd_t cmd = CMD_RELEASE_CUBE;
-                    xQueueSend(motion_cmd_queue, &cmd, 0);
+                    enqueue_motion_cmd(CMD_RELEASE_CUBE);
                 }
                 
                 state = STATE_SOLVE;
             }else{
                 ESP_LOGI(TAG, "equal_count = %d", equal_count);
                 memcpy(color_data_prev, color_data_current, sizeof(color_data_current));
+                if (equal_count != 18) {
+                    frame_counter = 0;
+                }
             }
             atomic_store(&g_time_cost_us, (int)(esp_timer_get_time() - time_start));
         }else if(state == STATE_SOLVE){
@@ -2458,7 +3201,7 @@ void app_main(void)
 
     // --------------------------- 初始化WEB服务器 ---------------------------
     // 运动控制指令队列初始化，可存储4条指令
-    motion_cmd_queue = xQueueCreate(4, sizeof(motion_cmd_t));
+    motion_cmd_queue = xQueueCreate(8, sizeof(motion_cmd_msg_t));
     if (motion_cmd_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create motion command queue");
         return;

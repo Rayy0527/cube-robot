@@ -483,28 +483,14 @@
                     <span class="icon">🔒</span>
                     <span>夹紧魔方</span>
                 </button>
+                <button id="prepareCube" class="btn">
+                    <span class="icon">GP</span>
+                    <span>预备放置</span>
+                </button>
                 <a href="config.html" target="_blank" class="btn">
                     <span class="icon">📝</span>
                     <span>配置文件</span>
                 </a>
-            </div>
-            
-            <div class="control-group">
-                <div class="compact-row">
-                    <button class="btn emm42-jog" data-node="1" data-dir="cw">ID1 CW</button>
-                    <button class="btn emm42-jog" data-node="1" data-dir="ccw">ID1 CCW</button>
-                    <button class="btn emm42-jog" data-node="2" data-dir="cw">ID2 CW</button>
-                    <button class="btn emm42-jog" data-node="2" data-dir="ccw">ID2 CCW</button>
-                </div>
-                <div class="compact-row">
-                    <button class="btn emm42-jog" data-node="3" data-dir="cw">ID3 CW</button>
-                    <button class="btn emm42-jog" data-node="3" data-dir="ccw">ID3 CCW</button>
-                    <button class="btn emm42-jog" data-node="4" data-dir="cw">ID4 CW</button>
-                    <button class="btn emm42-jog" data-node="4" data-dir="ccw">ID4 CCW</button>
-                </div>
-                <div class="compact-row">
-                    <button id="emm42SyncTest" class="btn">四轴同步小动作</button>
-                </div>
             </div>
 
             <div class="control-group">
@@ -582,6 +568,10 @@
                         <span class="icon">🪄</span>
                         <span>还原、打乱魔方</span>
                     </button>
+                    <button id="resetCapture" class="btn">
+                        <span class="icon">↺</span>
+                        <span>重置识别状态</span>
+                    </button>
                 </p>
 
             </div>
@@ -634,6 +624,15 @@
         
         window.addEventListener('load', onLoad);
         window.addEventListener('resize', resizeCanvas);
+        window.addEventListener('beforeunload', function() {
+            clearInterval(colorTimer);
+            if (videoStream) {
+                videoStream.removeAttribute('src');
+            }
+            if (websocket && websocket.readyState === WebSocket.OPEN) {
+                websocket.close();
+            }
+        });
         
         function initWebSocket() {
             console.log('尝试建立WebSocket连接...');
@@ -905,6 +904,9 @@
             isConnected = false;
             
             clearInterval(colorTimer);
+            if (videoStream) {
+                videoStream.removeAttribute('src');
+            }
             document.getElementById('brightnessSlider').disabled = true;
             document.getElementById('brightnessValue').innerHTML = '--';
             
@@ -985,6 +987,16 @@
             else if (event.data.startsWith('scramble_sequence:')) {
                 const sequence = event.data.split(':')[1];
                 document.getElementById('scrambleSequence').value = sequence;
+            }
+            else if (event.data === 'save_ok') {
+                const statusText = document.querySelector('#statusDisplay .status-text');
+                if (statusText) statusText.textContent = 'Coordinates saved';
+                console.log('Coordinates saved');
+            }
+            else if (event.data === 'save_fail') {
+                const statusText = document.querySelector('#statusDisplay .status-text');
+                if (statusText) statusText.textContent = 'Save failed';
+                console.error('Failed to save coordinates');
             }
         }
 
@@ -1094,21 +1106,14 @@
             document.getElementById('clampCube').addEventListener('click', function() {
                 if(isConnected) websocket.send('clamp_cube');
             });
+            document.getElementById('prepareCube').addEventListener('click', function() {
+                if(isConnected) websocket.send('prepare_cube');
+            });
             document.getElementById('testMotion').addEventListener('click', function() {
                 if(isConnected) {
                     var seq = document.getElementById('motionSequence').value;
                     websocket.send('motions:' + seq);
                 }
-            });
-            document.querySelectorAll('.emm42-jog').forEach(function(button) {
-                button.addEventListener('click', function() {
-                    if(isConnected) {
-                        websocket.send('emm42_jog:' + this.dataset.node + ':' + this.dataset.dir);
-                    }
-                });
-            });
-            document.getElementById('emm42SyncTest').addEventListener('click', function() {
-                if(isConnected) websocket.send('emm42_sync_test');
             });
             document.getElementById('scramble').addEventListener('click', function() {
                 if(isConnected) {
@@ -1117,10 +1122,16 @@
                 }
             });
             document.getElementById('save').addEventListener('click', function() {
-                if(isConnected) websocket.send('save');
+                if(isConnected) {
+                    sendCoordinates();
+                    websocket.send('save');
+                }
             });
             document.getElementById('restore').addEventListener('click', function() {
                 if(isConnected) websocket.send('restore');
+            });
+            document.getElementById('resetCapture').addEventListener('click', function() {
+                if(isConnected) websocket.send('reset_capture');
             });
             const cubeLayoutContainer = document.querySelector('.cube-layout-container');
             cubeLayoutContainer.addEventListener('contextmenu', function(e) {

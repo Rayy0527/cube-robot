@@ -124,6 +124,65 @@ const char *flip_sequences[83] = {
     "L2 L+N R-F L0 R1 L-F R0 "
 };
 
+static int count_flip_actions(const char *sequence)
+{
+    int count = 0;
+    const char *p = sequence;
+    while ((p = strchr(p, 'F')) != NULL) {
+        count++;
+        p++;
+    }
+    return count;
+}
+
+static void append_gear_drive_flip_sequence(char *output_sequence, const char *sequence)
+{
+    const char *p = sequence;
+    char token[8];
+
+    while (*p) {
+        while (*p == ' ') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+
+        int len = 0;
+        while (p[len] && p[len] != ' ' && len < (int)sizeof(token) - 1) {
+            token[len] = p[len];
+            len++;
+        }
+        token[len] = '\0';
+
+        if (strcmp(token, "L+F") == 0) {
+            strcat(output_sequence, "L-F ");
+        } else if (strcmp(token, "L-F") == 0) {
+            strcat(output_sequence, "L+F ");
+        } else if (strcmp(token, "R+F") == 0) {
+            strcat(output_sequence, "R-F ");
+        } else if (strcmp(token, "R-F") == 0) {
+            strcat(output_sequence, "R+F ");
+        } else {
+            strcat(output_sequence, token);
+            strcat(output_sequence, " ");
+        }
+
+        p += len;
+        while (*p && *p != ' ') {
+            p++;
+        }
+    }
+}
+
+static bool is_gear_drive_flip_sequence_safe(const char *sequence)
+{
+    // Single FLIP/FLIP_ADJUST paths are the tested gear-drive primitives.
+    // Keep old multi-flip shortcuts disabled; they can desync optimizer state
+    // from the real mechanism and should be re-enabled only after testing.
+    return count_flip_actions(sequence) <= 1;
+}
+
 // 96x96翻转表
 const int8_t flip_table[96][96] = {
     {0,-1,-1,-1,2,-1,-1,-1,-1,-1,1,-1,-1,-1,3,-1,5,-1,-1,-1,11,-1,-1,-1,8,-1,20,-1,14,-1,19,-1,-1,7,-1,-1,-1,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,9,-1,-1,-1,13,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,6,-1,-1,22,10,-1,-1,-1,-1,21,-1,-1,-1,23,-1,-1,4,-1,-1,17,12,-1,-1,-1,-1,18,-1,-1,-1,16,-1},
@@ -227,6 +286,10 @@ const int8_t flip_table[96][96] = {
 int init_time_table(int (*get_motion_time)(const char*)) {
     // 初始化翻转序列时间数组
     for (int i = 0; i < 83; i++) {
+        if (!is_gear_drive_flip_sequence_safe(flip_sequences[i])) {
+            flip_sequence_time[i] = SHRT_MAX;
+            continue;
+        }
         int time = get_motion_time(flip_sequences[i]);
         if (time < 0 || time > 32768){
             ESP_LOGE(TAG, "计算执行时间失败：%s", flip_sequences[i]);
@@ -329,27 +392,27 @@ static int calculate_twist_time_and_state(const int8_t state_int, const char* ac
     // 根据修饰符确定旋转类型
     if (arm_side == LEFT) {
         if (modifier == '\'') {  // 逆时针90°
-            if(os) strcat(os, "L-T ");
+            if(os) strcat(os, "L+T ");
             time_cost += other_sequence_time.rotate_90;
             l_arm = !l_arm;
         } else if (modifier == '2') {  // 180°
             if(os) strcat(os, "L*T ");
             time_cost += other_sequence_time.rotate_180;
         } else {  // 顺时针90°
-            if(os) strcat(os, "L+T ");
+            if(os) strcat(os, "L-T ");
             time_cost += other_sequence_time.rotate_90;
             l_arm = !l_arm;
         }
     } else {  // 右臂操作
         if (modifier == '\'') {  // 逆时针90°
-            if(os) strcat(os, "R-T ");
+            if(os) strcat(os, "R+T ");
             time_cost += other_sequence_time.rotate_90;
             r_arm = !r_arm;
         } else if (modifier == '2') {  // 180°
             if(os) strcat(os, "R*T ");
             time_cost += other_sequence_time.rotate_180;
         } else {  // 顺时针90°
-            if(os) strcat(os, "R+T ");
+            if(os) strcat(os, "R-T ");
             time_cost += other_sequence_time.rotate_90;
             r_arm = !r_arm;
         }
@@ -394,7 +457,6 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
             actions[action_count][1] = '\0';
             actions[action_count][2] = '\0';
         }
-        
         action_count++;
         //ESP_LOGI(TAG, "解析动作 %d: %s", action_count, actions[action_count-1]);
     }
@@ -439,6 +501,9 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
                 if (seq_index == -1) continue;
                 
                 int flip_time = flip_sequence_time[seq_index];
+                if (flip_time == SHRT_MAX) {
+                    continue;
+                }
                 // ESP_LOGI(TAG, "    考虑翻面到 %d (序列 %s)", target_state, flip.sequence);
                 // 在目标状态下尝试旋转
                 int8_t flip_twist_new_state;
@@ -495,7 +560,7 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
         p_str[0] = '\0';
         // 写入翻面操作步骤
         if (flip_index != -1) {
-            strcpy(p_str, flip_sequences[flip_index]);
+            append_gear_drive_flip_sequence(p_str, flip_sequences[flip_index]);
         }
         // 在末尾追加旋转操作步骤
         int8_t temp_state;

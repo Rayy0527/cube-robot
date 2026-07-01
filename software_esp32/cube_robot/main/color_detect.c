@@ -14,6 +14,31 @@
 #include "esp_log.h"
 static const char *TAG = "color_detect";
 
+#define COLOR_SAMPLE_INNER_MIN 0.3333333f
+#define COLOR_SAMPLE_INNER_MAX 0.6666667f
+
+static Point quad_interp_point(const Point input[4], float u, float v)
+{
+    const float w0 = (1.0f - u) * (1.0f - v);
+    const float w1 = u * (1.0f - v);
+    const float w2 = u * v;
+    const float w3 = (1.0f - u) * v;
+    return (Point){
+        .x = (int16_t)lroundf(w0 * input[0].x + w1 * input[1].x + w2 * input[2].x + w3 * input[3].x),
+        .y = (int16_t)lroundf(w0 * input[0].y + w1 * input[1].y + w2 * input[2].y + w3 * input[3].y),
+    };
+}
+
+static void make_center_third_quad(const Point input[4], Point output[4])
+{
+    const float a = COLOR_SAMPLE_INNER_MIN;
+    const float b = COLOR_SAMPLE_INNER_MAX;
+    output[0] = quad_interp_point(input, a, a);
+    output[1] = quad_interp_point(input, b, a);
+    output[2] = quad_interp_point(input, b, b);
+    output[3] = quad_interp_point(input, a, b);
+}
+
 // 高斯消元法求解8x8线性方程组
 static int gaussian_elimination(int n, float A[][8], float b[], float x[]) {
     for (int k = 0; k < n; k++) {
@@ -349,6 +374,10 @@ bool hs_equal(uint8_t h1, uint8_t s1, uint8_t h2, uint8_t s2, int h_threshold_bi
 void extract_dominant_color_from_quad(Point quad[4], const uint8_t *img, int width, int height, 
                                       uint8_t *h, uint8_t *s, uint8_t *v) {
     // 步骤1：第一次扫描 - 计算边界和直方图
+    Point sample_quad[4];
+    make_center_third_quad(quad, sample_quad);
+    quad = sample_quad;
+
     int min_x = width, max_x = 0;
     int min_y = height, max_y = 0;
     

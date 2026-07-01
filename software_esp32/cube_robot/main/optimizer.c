@@ -135,8 +135,62 @@ static int count_flip_actions(const char *sequence)
     return count;
 }
 
-static void append_gear_drive_flip_sequence(char *output_sequence, const char *sequence)
+static bool sequence_equals(const char *sequence, const char *expected)
 {
+    while (*sequence == ' ') {
+        sequence++;
+    }
+    size_t len = strlen(expected);
+    if (strncmp(sequence, expected, len) != 0) {
+        return false;
+    }
+    sequence += len;
+    while (*sequence == ' ') {
+        sequence++;
+    }
+    return *sequence == '\0';
+}
+
+static bool is_gear_drive_sync_flip_sequence(const char *sequence)
+{
+    return sequence_equals(sequence, "L2 L+N R+F L0") ||
+           sequence_equals(sequence, "L2 L+N R-F L0") ||
+           sequence_equals(sequence, "L2 L+N R*F L0") ||
+           sequence_equals(sequence, "R2 R+N L+F R0") ||
+           sequence_equals(sequence, "R2 R+N L-F R0") ||
+           sequence_equals(sequence, "R2 R+N L*F R0");
+}
+
+static void append_gear_drive_flip_sequence(char *output_sequence,
+                                            const char *sequence,
+                                            bool left_arm_away,
+                                            bool right_arm_away)
+{
+    if (right_arm_away && sequence_equals(sequence, "L2 L+N R+F L0")) {
+        strcat(output_sequence, "L2 L+N R+DSF L0 ");
+        return;
+    }
+    if (right_arm_away && sequence_equals(sequence, "L2 L+N R-F L0")) {
+        strcat(output_sequence, "L2 L+N R-DSF L0 ");
+        return;
+    }
+    if (right_arm_away && sequence_equals(sequence, "L2 L+N R*F L0")) {
+        strcat(output_sequence, "L2 L+N R*DSF L0 ");
+        return;
+    }
+    if (left_arm_away && sequence_equals(sequence, "R2 R+N L-F R0")) {
+        strcat(output_sequence, "R2 R+N L-DSF R0 ");
+        return;
+    }
+    if (left_arm_away && sequence_equals(sequence, "R2 R+N L+F R0")) {
+        strcat(output_sequence, "R2 R+N L+DSF R0 ");
+        return;
+    }
+    if (left_arm_away && sequence_equals(sequence, "R2 R+N L*F R0")) {
+        strcat(output_sequence, "R2 R+N L*DSF R0 ");
+        return;
+    }
+
     const char *p = sequence;
     char token[8];
 
@@ -177,6 +231,9 @@ static void append_gear_drive_flip_sequence(char *output_sequence, const char *s
 
 static bool is_gear_drive_flip_sequence_safe(const char *sequence)
 {
+    if (is_gear_drive_sync_flip_sequence(sequence)) {
+        return true;
+    }
     // Single FLIP/FLIP_ADJUST paths are the tested gear-drive primitives.
     // Keep old multi-flip shortcuts disabled; they can desync optimizer state
     // from the real mechanism and should be re-enabled only after testing.
@@ -433,6 +490,181 @@ typedef struct {
 
 // 优化动作序列（带详细调试信息）
 // 优化动作序列（使用状态跟踪代替完整序列存储）
+static int action_turns(const char action[3])
+{
+    if (action[1] == '\'') {
+        return 3;
+    }
+    if (action[1] == '2') {
+        return 2;
+    }
+    return 1;
+}
+
+static void set_action_from_turns(char action[3], char face, int turns)
+{
+    action[0] = face;
+    if (turns == 1) {
+        action[1] = '\0';
+        action[2] = '\0';
+    } else if (turns == 2) {
+        action[1] = '2';
+        action[2] = '\0';
+    } else {
+        action[1] = '\'';
+        action[2] = '\0';
+    }
+}
+
+static int simplify_actions(char actions[MAX_ACTIONS][3], int action_count)
+{
+    char simplified[MAX_ACTIONS][3] = {0};
+    int simplified_count = 0;
+
+    for (int i = 0; i < action_count; i++) {
+        if (simplified_count > 0 &&
+            simplified[simplified_count - 1][0] == actions[i][0]) {
+            int turns = (action_turns(simplified[simplified_count - 1]) +
+                         action_turns(actions[i])) % 4;
+            if (turns == 0) {
+                simplified_count--;
+            } else {
+                set_action_from_turns(simplified[simplified_count - 1],
+                                      actions[i][0], turns);
+            }
+        } else if (simplified_count < MAX_ACTIONS) {
+            memcpy(simplified[simplified_count], actions[i], 3);
+            simplified_count++;
+        }
+    }
+
+    memset(actions, 0, sizeof(simplified));
+    memcpy(actions, simplified, sizeof(simplified));
+    return simplified_count;
+}
+
+static int simplify_action_string(const char *input, char *output, size_t output_size)
+{
+    char actions[MAX_ACTIONS][3] = {0};
+    int action_count = 0;
+    const char *p = input;
+
+    while (*p && action_count < MAX_ACTIONS) {
+        while (*p == ' ') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+
+        actions[action_count][0] = *p++;
+        if (*p == '\'' || *p == '2') {
+            actions[action_count][1] = *p++;
+        }
+        actions[action_count][2] = '\0';
+        action_count++;
+
+        while (*p && *p != ' ') {
+            p++;
+        }
+    }
+
+    int simplified_count = simplify_actions(actions, action_count);
+    output[0] = '\0';
+    for (int i = 0; i < simplified_count; i++) {
+        if (strlen(output) + strlen(actions[i]) + 2 >= output_size) {
+            return -1;
+        }
+        strcat(output, actions[i]);
+        strcat(output, " ");
+    }
+
+    if (simplified_count != action_count) {
+        ESP_LOGI(TAG, "formula simplified: %d -> %d moves",
+                 action_count, simplified_count);
+    }
+    return simplified_count;
+}
+
+typedef struct {
+    const char *from;
+    const char *to;
+} MotionRewrite;
+
+static bool replace_motion_subsequence(char *sequence, const char *from, const char *to)
+{
+    char rewritten[MOTION_SEQUENCE_LEN] = {0};
+    const char *read_pos = sequence;
+    bool changed = false;
+
+    while (*read_pos) {
+        const char *match = strstr(read_pos, from);
+        if (match == NULL) {
+            if (strlen(rewritten) + strlen(read_pos) >= sizeof(rewritten)) {
+                ESP_LOGW(TAG, "DSF rewrite skipped: output too long");
+                return false;
+            }
+            strcat(rewritten, read_pos);
+            break;
+        }
+
+        size_t prefix_len = (size_t)(match - read_pos);
+        if (strlen(rewritten) + prefix_len + strlen(to) >= sizeof(rewritten)) {
+            ESP_LOGW(TAG, "DSF rewrite skipped: output too long");
+            return false;
+        }
+        strncat(rewritten, read_pos, prefix_len);
+        strcat(rewritten, to);
+        read_pos = match + strlen(from);
+        changed = true;
+    }
+
+    if (changed) {
+        strcpy(sequence, rewritten);
+    }
+    return changed;
+}
+
+static void apply_dsf_motion_rewrites(char *sequence)
+{
+    static const MotionRewrite rewrites[] = {
+        {
+            "L1 R+F L0 L2 L+N R+F L0 ",
+            "L1 R+F L0 L2 L+N R+DSF L0 "
+        },
+        {
+            "L1 R-F L0 L2 L+N R-F L0 ",
+            "L1 R-F L0 L2 L+N R-DSF L0 "
+        },
+        {
+            "L1 R-F L0 L2 L+N R*F L0 ",
+            "L1 R-F L0 L2 L+N R*DSF L0 "
+        },
+        {
+            "R1 L+F R0 R2 R+N L+F R0 ",
+            "R1 L+F R0 R2 R+N L+DSF R0 "
+        },
+        {
+            "R1 L-F R0 R2 R+N L-F R0 ",
+            "R1 L-F R0 R2 R+N L-DSF R0 "
+        },
+        {
+            "R1 L-F R0 R2 R+N L*F R0 ",
+            "R1 L-F R0 R2 R+N L*DSF R0 "
+        },
+    };
+
+    int rewrite_count = 0;
+    for (size_t i = 0; i < sizeof(rewrites) / sizeof(rewrites[0]); i++) {
+        while (replace_motion_subsequence(sequence, rewrites[i].from, rewrites[i].to)) {
+            rewrite_count++;
+        }
+    }
+    if (rewrite_count > 0) {
+        ESP_LOGI(TAG, "DSF motion rewrites applied: %d", rewrite_count);
+    }
+}
+
 static int cube_tweak_str_time(int8_t initial_state, const char* action_str, 
                         char* output_sequence, int8_t* final_state) {
     // 解析动作字符串
@@ -560,7 +792,14 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
         p_str[0] = '\0';
         // 写入翻面操作步骤
         if (flip_index != -1) {
-            append_gear_drive_flip_sequence(p_str, flip_sequences[flip_index]);
+            char prev_state_str[3];
+            bool prev_left_arm_away = false;
+            bool prev_right_arm_away = false;
+            decode_state(prev_state, prev_state_str,
+                         &prev_left_arm_away, &prev_right_arm_away);
+            append_gear_drive_flip_sequence(p_str, flip_sequences[flip_index],
+                                            prev_left_arm_away,
+                                            prev_right_arm_away);
         }
         // 在末尾追加旋转操作步骤
         int8_t temp_state;
@@ -608,13 +847,21 @@ int solution_to_motion(const char* initial_state, const char* action_str, char* 
     int time = 0, adj_time = 0;
     int8_t final_state = 0;
     int8_t initial_state_int = encode_state(initial_state, false, false);
+    char simplified_action_str[128] = {0};
+    if (simplify_action_string(action_str, simplified_action_str,
+                               sizeof(simplified_action_str)) < 0) {
+        ESP_LOGE(TAG, "formula simplification failed");
+        return -1;
+    }
     output_sequence[0] = '\0';// 解决连续调用solution_to_motion会出现内存越界的BUG
-    time = cube_tweak_str_time(initial_state_int, action_str, output_sequence, &final_state);
+    time = cube_tweak_str_time(initial_state_int, simplified_action_str,
+                               output_sequence, &final_state);
     if(time < 0){
         ESP_LOGE(TAG, "调用cube_tweak_str_time出错");
         return -1;
     }
     // 调整位置
     adj_time = adjust_final_position(final_state, output_sequence);
+    apply_dsf_motion_rewrites(output_sequence);
     return time + adj_time;
 }

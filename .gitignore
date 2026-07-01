@@ -35,6 +35,7 @@ software_esp32/**
 !software_esp32/**/*.json
 !software_esp32/**/*.csv
 !software_esp32/**/*.cfg
+!software_esp32/cube_robot/data/index.html.gz
 !software_esp32/**/*.ini
 !software_esp32/**/*.yml
 !software_esp32/**/*.yaml

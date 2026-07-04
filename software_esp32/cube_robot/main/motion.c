@@ -33,6 +33,8 @@ static const char *TAG = "motion";
 #define EMM42_SYNC 0xFF
 #define EMM42_DEFAULT_SAFE_SPEED 12
 #define EMM42_DEFAULT_SAFE_ACCEL 5
+#define EMM42_DEFAULT_FAST_SPEED_FACTOR 2
+#define EMM42_DEFAULT_FAST_ACCEL_FACTOR 2
 #define EMM42_SINGLE_JOG_PULSES 32
 #define EMM42_SINGLE_JOG_MIN_DELTA 200
 #define EMM42_SYNC_TEST_PULSES 40
@@ -170,6 +172,8 @@ typedef struct {
     int32_t motion_stage_delay_ms;
     int32_t emm42_safe_speed;
     int32_t emm42_safe_accel;
+    int32_t emm42_fast_speed;
+    int32_t emm42_fast_accel;
     int32_t twist_direct_speed;
     int32_t twist_direct_accel;
     int32_t arm_settle_pos_error;
@@ -214,6 +218,16 @@ static int32_t emm42_effective_safe_speed(void)
 static int32_t emm42_effective_safe_accel(void)
 {
     return (int32_t)max(1, (int)mcfg.emm42_safe_accel);
+}
+
+static int32_t emm42_effective_fast_speed(void)
+{
+    return (int32_t)max(1, (int)mcfg.emm42_fast_speed);
+}
+
+static int32_t emm42_effective_fast_accel(void)
+{
+    return (int32_t)max(1, (int)mcfg.emm42_fast_accel);
 }
 
 static int32_t emm42_near_target_error_for_node(int node_id)
@@ -579,6 +593,8 @@ int load_motion_cfg(const char *path)
         bool motion_stage_delay_ms;
         bool emm42_safe_speed;
         bool emm42_safe_accel;
+        bool emm42_fast_speed;
+        bool emm42_fast_accel;
         bool arm_settle_pos_error;
         bool arm_stable_delta;
         bool arm_near_target_error;
@@ -782,6 +798,16 @@ int load_motion_cfg(const char *path)
                 mcfg.emm42_safe_accel = (int32_t)(parsed > 1 ? parsed : 1);
                 flags.emm42_safe_accel = true;
             }
+            else if (strcmp(key, "EMM42_FAST_SPEED") == 0) {
+                long parsed = strtol(value, NULL, 10);
+                mcfg.emm42_fast_speed = (int32_t)(parsed > 1 ? parsed : 1);
+                flags.emm42_fast_speed = true;
+            }
+            else if (strcmp(key, "EMM42_FAST_ACCEL") == 0) {
+                long parsed = strtol(value, NULL, 10);
+                mcfg.emm42_fast_accel = (int32_t)(parsed > 1 ? parsed : 1);
+                flags.emm42_fast_accel = true;
+            }
             else if (strcmp(key, "ARM_SETTLE_POS_ERROR") == 0) {
                 long parsed = strtol(value, NULL, 10);
                 mcfg.arm_settle_pos_error = (int32_t)(parsed > 1 ? parsed : 1);
@@ -922,6 +948,12 @@ int load_motion_cfg(const char *path)
     if (!flags.emm42_safe_accel || mcfg.emm42_safe_accel <= 0) {
         mcfg.emm42_safe_accel = EMM42_DEFAULT_SAFE_ACCEL;
     }
+    if (!flags.emm42_fast_speed || mcfg.emm42_fast_speed <= 0) {
+        mcfg.emm42_fast_speed = max(1, mcfg.emm42_safe_speed * EMM42_DEFAULT_FAST_SPEED_FACTOR);
+    }
+    if (!flags.emm42_fast_accel || mcfg.emm42_fast_accel <= 0) {
+        mcfg.emm42_fast_accel = max(1, mcfg.emm42_safe_accel * EMM42_DEFAULT_FAST_ACCEL_FACTOR);
+    }
     if (!flags.arm_settle_pos_error || mcfg.arm_settle_pos_error <= 0) {
         mcfg.arm_settle_pos_error = EMM42_DEFAULT_SETTLE_POS_ERROR;
     }
@@ -1005,6 +1037,8 @@ int load_motion_cfg(const char *path)
              (long)mcfg.twist_direct_speed, (long)mcfg.twist_direct_accel);
     ESP_LOGI(TAG, "emm42 safe speed=%ld accel=%ld",
              (long)emm42_effective_safe_speed(), (long)emm42_effective_safe_accel());
+    ESP_LOGI(TAG, "emm42 fast speed=%ld accel=%ld",
+             (long)emm42_effective_fast_speed(), (long)emm42_effective_fast_accel());
     ESP_LOGI(TAG, "emm42 settle pos_error=%ld stable_delta=%ld near_target=%ld confirm=%ld",
              (long)mcfg.arm_settle_pos_error, (long)mcfg.arm_stable_delta,
              (long)mcfg.arm_near_target_error, (long)mcfg.arm_settle_confirm_count);
@@ -1744,6 +1778,13 @@ static int emm42_load_target_move(uint8_t node_id, int32_t target_pos)
     return emm42_load_target_move_with_profile(node_id, target_pos,
                                                emm42_effective_safe_speed(),
                                                emm42_effective_safe_accel());
+}
+
+static int emm42_load_target_move_fast(uint8_t node_id, int32_t target_pos)
+{
+    return emm42_load_target_move_with_profile(node_id, target_pos,
+                                               emm42_effective_fast_speed(),
+                                               emm42_effective_fast_accel());
 }
 
 static int emm42_hold_current_position(uint8_t node_id, int32_t *held_pos)
@@ -3145,16 +3186,22 @@ static int gripper_move_and_verify(gripper_action_t action, int32_t target, int 
     bool clamp_contact_3 = false;
 #if EMM42_TEST_ENABLED
     ESP_LOGW(TAG,
-             "[gripper] Emm42 direct move action=%s current=(f1=%ld,f3=%ld) target=(f1=%ld,f3=%ld)",
+             "[gripper] Emm42 direct move action=%s profile=(speed=%ld,accel=%ld) current=(f1=%ld,f3=%ld) target=(f1=%ld,f3=%ld)",
              gripper_action_to_string(action),
+             (long)(action == GRIPPER_ACTION_CLAMP ? emm42_effective_safe_speed() : emm42_effective_fast_speed()),
+             (long)(action == GRIPPER_ACTION_CLAMP ? emm42_effective_safe_accel() : emm42_effective_fast_accel()),
              (long)finger1_now, (long)finger3_now,
              (long)target_left, (long)target_right);
     uint16_t clamp_current_1 = 0;
     uint16_t clamp_current_3 = 0;
     if (emm42_set_enable_retry(1, true, 3) != 0 ||
         emm42_set_enable_retry(3, true, 3) != 0 ||
-        emm42_load_target_move(1, target_left) != 0 ||
-        emm42_load_target_move(3, target_right) != 0 ||
+        (action == GRIPPER_ACTION_CLAMP ?
+            emm42_load_target_move(1, target_left) :
+            emm42_load_target_move_fast(1, target_left)) != 0 ||
+        (action == GRIPPER_ACTION_CLAMP ?
+            emm42_load_target_move(3, target_right) :
+            emm42_load_target_move_fast(3, target_right)) != 0 ||
         emm42_sync_start() != 0) {
         gripper_restore_or_hold_offsets(original_finger_offset, original_arm_offset);
         g_gripper_status.result = fail_result;
@@ -4654,12 +4701,12 @@ static int emm42_move_motion_target_with_profile(const int32_t target_pos[4], in
     return emm42_move_motion_target_with_profile_mask(target_pos, final_pos, speed, accel, EMM42_WAIT_ALL);
 }
 
-static int emm42_move_motion_target_with_wait_mask(const int32_t target_pos[4], int32_t final_pos[4],
-                                                   uint8_t wait_mask)
+static int emm42_move_motion_target_fast_with_wait_mask(const int32_t target_pos[4], int32_t final_pos[4],
+                                                        uint8_t wait_mask)
 {
     return emm42_move_motion_target_with_profile_mask(target_pos, final_pos,
-                                                      emm42_effective_safe_speed(),
-                                                      emm42_effective_safe_accel(),
+                                                      emm42_effective_fast_speed(),
+                                                      emm42_effective_fast_accel(),
                                                       wait_mask);
 }
 
@@ -4668,6 +4715,13 @@ static int emm42_move_motion_target(const int32_t target_pos[4], int32_t final_p
     return emm42_move_motion_target_with_profile(target_pos, final_pos,
                                                  emm42_effective_safe_speed(),
                                                  emm42_effective_safe_accel());
+}
+
+static int emm42_move_motion_target_fast(const int32_t target_pos[4], int32_t final_pos[4])
+{
+    return emm42_move_motion_target_with_profile(target_pos, final_pos,
+                                                 emm42_effective_fast_speed(),
+                                                 emm42_effective_fast_accel());
 }
 
 static int emm42_start_motion_target_axes(const int32_t target_pos[4], uint8_t load_mask,
@@ -4853,8 +4907,8 @@ static int emm42_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
              (long)stage_target[LEFT_FINGER_3], (long)stage_target[LEFT_ARM_4]);
     uint8_t clearance_wait_mask = EMM42_WAIT_ARMS |
         (cmd.left_right == RIGHT ? EMM42_WAIT_F3 : EMM42_WAIT_F1);
-    if (emm42_move_motion_target_with_wait_mask(stage_target, final_pos,
-                                                clearance_wait_mask) != 0) {
+    if (emm42_move_motion_target_fast_with_wait_mask(stage_target, final_pos,
+                                                     clearance_wait_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 staged flip clearance failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -4878,7 +4932,7 @@ static int emm42_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
                  cmd.cmd,
                  (long)arm_stage_target[RIGHT_FINGER_1], (long)arm_stage_target[RIGHT_ARM_2],
                  (long)arm_stage_target[LEFT_FINGER_3], (long)arm_stage_target[LEFT_ARM_4]);
-        if (emm42_move_motion_target(arm_stage_target, final_pos) != 0) {
+        if (emm42_move_motion_target_fast(arm_stage_target, final_pos) != 0) {
             emm42_hold_all_axes_current();
             ESP_LOGE(TAG, "Emm42 staged flip no-load arm failed: cmd=0x%02X", cmd.cmd);
             return -1;
@@ -4970,8 +5024,8 @@ static int emm42_execute_flip_cmd_sync(motion_cmd cmd, int32_t error[4])
              (long)stage_target[LEFT_FINGER_3], (long)stage_target[LEFT_ARM_4]);
     uint8_t clearance_wait_mask = EMM42_WAIT_ARMS |
         (cmd.left_right == RIGHT ? EMM42_WAIT_F3 : EMM42_WAIT_F1);
-    if (emm42_move_motion_target_with_wait_mask(stage_target, final_pos,
-                                                clearance_wait_mask) != 0) {
+    if (emm42_move_motion_target_fast_with_wait_mask(stage_target, final_pos,
+                                                     clearance_wait_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 sync flip clearance failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5078,8 +5132,8 @@ static int emm42_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
              (long)stage_target[LEFT_FINGER_3], (long)stage_target[LEFT_ARM_4]);
     uint8_t clearance_wait_mask = EMM42_WAIT_ARMS |
         (free_side == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3);
-    if (emm42_move_motion_target_with_wait_mask(stage_target, final_pos,
-                                                clearance_wait_mask) != 0) {
+    if (emm42_move_motion_target_fast_with_wait_mask(stage_target, final_pos,
+                                                     clearance_wait_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 delayed sync flip clearance failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5147,8 +5201,10 @@ static int emm42_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
     const uint8_t active_mask = (active_side == RIGHT) ?
         (EMM42_WAIT_F1 | EMM42_WAIT_A2) :
         (EMM42_WAIT_F3 | EMM42_WAIT_A4);
-    const int32_t profile_speed = emm42_effective_safe_speed();
-    const int32_t profile_accel = emm42_effective_safe_accel();
+    const int32_t free_profile_speed = emm42_effective_fast_speed();
+    const int32_t free_profile_accel = emm42_effective_fast_accel();
+    const int32_t active_profile_speed = emm42_effective_safe_speed();
+    const int32_t active_profile_accel = emm42_effective_safe_accel();
 
     ESP_LOGW(TAG,
              "[motion] delayed sync flip free-first cmd=0x%02X delay=%dms target=(f1=%ld,a2=%ld,f3=%ld,a4=%ld)",
@@ -5156,7 +5212,7 @@ static int emm42_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
              (long)sync_target[RIGHT_FINGER_1], (long)sync_target[RIGHT_ARM_2],
              (long)sync_target[LEFT_FINGER_3], (long)sync_target[LEFT_ARM_4]);
     if (emm42_start_motion_target_axes(sync_target, free_mask,
-                                       profile_speed, profile_accel) != 0) {
+                                       free_profile_speed, free_profile_accel) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 delayed sync flip free start failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5165,7 +5221,7 @@ static int emm42_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
     vTaskDelay(pdMS_TO_TICKS(EMM42_SYNC_FLIP_ACTIVE_DELAY_MS));
 
     if (emm42_start_motion_target_axes(sync_target, active_mask,
-                                       profile_speed, profile_accel) != 0) {
+                                       active_profile_speed, active_profile_accel) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 delayed sync flip active start failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5230,8 +5286,8 @@ static int emm42_execute_motion_cmd_waypoints(motion_cmd cmd, int32_t error[4])
                  (long)preopen_target[LEFT_FINGER_3], (long)preopen_target[LEFT_ARM_4]);
         uint8_t preopen_wait_mask = EMM42_WAIT_ARMS |
             (cmd.left_right == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3);
-        if (emm42_move_motion_target_with_wait_mask(preopen_target, final_pos,
-                                                    preopen_wait_mask) != 0) {
+        if (emm42_move_motion_target_fast_with_wait_mask(preopen_target, final_pos,
+                                                         preopen_wait_mask) != 0) {
             emm42_hold_all_axes_current();
             ESP_LOGE(TAG, "Emm42 arm-back pre-open failed: cmd=0x%02X", cmd.cmd);
             return -1;
@@ -5412,8 +5468,8 @@ static int emm42_execute_arm_back_cmd(motion_cmd cmd, int32_t error[4])
              (long)target_pos[LEFT_FINGER_3], (long)target_pos[LEFT_ARM_4]);
     uint8_t preopen_wait_mask = EMM42_WAIT_ARMS |
         (cmd.left_right == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3);
-    if (emm42_move_motion_target_with_wait_mask(target_pos, final_pos,
-                                                preopen_wait_mask) != 0) {
+    if (emm42_move_motion_target_fast_with_wait_mask(target_pos, final_pos,
+                                                     preopen_wait_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 arm-back pre-open failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5442,7 +5498,7 @@ static int emm42_execute_arm_back_cmd(motion_cmd cmd, int32_t error[4])
              "[motion] ARM_BACK return to gh arm zero target=(f1=%ld,a2=%ld,f3=%ld,a4=%ld)",
              (long)target_pos[RIGHT_FINGER_1], (long)target_pos[RIGHT_ARM_2],
              (long)target_pos[LEFT_FINGER_3], (long)target_pos[LEFT_ARM_4]);
-    if (emm42_move_motion_target(target_pos, final_pos) != 0) {
+    if (emm42_move_motion_target_fast(target_pos, final_pos) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 arm-back return failed: cmd=0x%02X", cmd.cmd);
         return -1;

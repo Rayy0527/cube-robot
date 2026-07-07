@@ -33,8 +33,10 @@ static const char *TAG = "motion";
 #define EMM42_SYNC 0xFF
 #define EMM42_DEFAULT_SAFE_SPEED 12
 #define EMM42_DEFAULT_SAFE_ACCEL 5
-#define EMM42_DEFAULT_FAST_SPEED_FACTOR 2
-#define EMM42_DEFAULT_FAST_ACCEL_FACTOR 2
+#define EMM42_DEFAULT_FAST_SPEED_FACTOR 1
+#define EMM42_DEFAULT_FAST_ACCEL_FACTOR 1
+#define EMM42_DEFAULT_OPEN_OVERLAP_PERCENT 70
+#define EMM42_DEFAULT_CLAMP_OVERLAP_PERCENT 100
 #define EMM42_SINGLE_JOG_PULSES 32
 #define EMM42_SINGLE_JOG_MIN_DELTA 200
 #define EMM42_SYNC_TEST_PULSES 40
@@ -174,6 +176,8 @@ typedef struct {
     int32_t emm42_safe_accel;
     int32_t emm42_fast_speed;
     int32_t emm42_fast_accel;
+    int32_t emm42_open_overlap_percent;
+    int32_t emm42_clamp_overlap_percent;
     int32_t twist_direct_speed;
     int32_t twist_direct_accel;
     int32_t arm_settle_pos_error;
@@ -236,6 +240,31 @@ static int32_t emm42_near_target_error_for_node(int node_id)
         return max(mcfg.arm_near_target_error, (int)lroundf(FINGER_FACTOR));
     }
     return mcfg.arm_near_target_error;
+}
+
+static bool emm42_reached_motion_overlap(int32_t start_pos, int32_t target_pos,
+                                         int32_t current_pos, int32_t percent)
+{
+    int32_t total_delta = target_pos - start_pos;
+    if (abs(total_delta) <= mcfg.arm_settle_pos_error) {
+        return true;
+    }
+    int32_t required_delta = (int32_t)lroundf((float)total_delta *
+                                             (float)percent / 100.0f);
+    int32_t trigger_pos = start_pos + required_delta;
+    return total_delta > 0 ? current_pos >= trigger_pos : current_pos <= trigger_pos;
+}
+
+static bool emm42_reached_open_overlap(int32_t start_pos, int32_t target_pos, int32_t current_pos)
+{
+    return emm42_reached_motion_overlap(start_pos, target_pos, current_pos,
+                                        mcfg.emm42_open_overlap_percent);
+}
+
+static bool emm42_reached_clamp_overlap(int32_t start_pos, int32_t target_pos, int32_t current_pos)
+{
+    return emm42_reached_motion_overlap(start_pos, target_pos, current_pos,
+                                        mcfg.emm42_clamp_overlap_percent);
 }
 
 static int emm42_load_target_move_with_profile(uint8_t node_id, int32_t target_pos,
@@ -595,6 +624,8 @@ int load_motion_cfg(const char *path)
         bool emm42_safe_accel;
         bool emm42_fast_speed;
         bool emm42_fast_accel;
+        bool emm42_open_overlap_percent;
+        bool emm42_clamp_overlap_percent;
         bool arm_settle_pos_error;
         bool arm_stable_delta;
         bool arm_near_target_error;
@@ -808,6 +839,16 @@ int load_motion_cfg(const char *path)
                 mcfg.emm42_fast_accel = (int32_t)(parsed > 1 ? parsed : 1);
                 flags.emm42_fast_accel = true;
             }
+            else if (strcmp(key, "EMM42_OPEN_OVERLAP_PERCENT") == 0) {
+                long parsed = strtol(value, NULL, 10);
+                mcfg.emm42_open_overlap_percent = (int32_t)min(100, max(1, (int)parsed));
+                flags.emm42_open_overlap_percent = true;
+            }
+            else if (strcmp(key, "EMM42_CLAMP_OVERLAP_PERCENT") == 0) {
+                long parsed = strtol(value, NULL, 10);
+                mcfg.emm42_clamp_overlap_percent = (int32_t)min(100, max(1, (int)parsed));
+                flags.emm42_clamp_overlap_percent = true;
+            }
             else if (strcmp(key, "ARM_SETTLE_POS_ERROR") == 0) {
                 long parsed = strtol(value, NULL, 10);
                 mcfg.arm_settle_pos_error = (int32_t)(parsed > 1 ? parsed : 1);
@@ -954,6 +995,16 @@ int load_motion_cfg(const char *path)
     if (!flags.emm42_fast_accel || mcfg.emm42_fast_accel <= 0) {
         mcfg.emm42_fast_accel = max(1, mcfg.emm42_safe_accel * EMM42_DEFAULT_FAST_ACCEL_FACTOR);
     }
+    if (!flags.emm42_open_overlap_percent ||
+        mcfg.emm42_open_overlap_percent <= 0 ||
+        mcfg.emm42_open_overlap_percent > 100) {
+        mcfg.emm42_open_overlap_percent = EMM42_DEFAULT_OPEN_OVERLAP_PERCENT;
+    }
+    if (!flags.emm42_clamp_overlap_percent ||
+        mcfg.emm42_clamp_overlap_percent <= 0 ||
+        mcfg.emm42_clamp_overlap_percent > 100) {
+        mcfg.emm42_clamp_overlap_percent = EMM42_DEFAULT_CLAMP_OVERLAP_PERCENT;
+    }
     if (!flags.arm_settle_pos_error || mcfg.arm_settle_pos_error <= 0) {
         mcfg.arm_settle_pos_error = EMM42_DEFAULT_SETTLE_POS_ERROR;
     }
@@ -1039,6 +1090,10 @@ int load_motion_cfg(const char *path)
              (long)emm42_effective_safe_speed(), (long)emm42_effective_safe_accel());
     ESP_LOGI(TAG, "emm42 fast speed=%ld accel=%ld",
              (long)emm42_effective_fast_speed(), (long)emm42_effective_fast_accel());
+    ESP_LOGI(TAG, "emm42 open overlap percent=%ld",
+             (long)mcfg.emm42_open_overlap_percent);
+    ESP_LOGI(TAG, "emm42 clamp overlap percent=%ld",
+             (long)mcfg.emm42_clamp_overlap_percent);
     ESP_LOGI(TAG, "emm42 settle pos_error=%ld stable_delta=%ld near_target=%ld confirm=%ld",
              (long)mcfg.arm_settle_pos_error, (long)mcfg.arm_stable_delta,
              (long)mcfg.arm_near_target_error, (long)mcfg.arm_settle_confirm_count);
@@ -1603,6 +1658,68 @@ static int emm42_wait_gripper_clamp_settle(uint8_t node_id, int32_t target_pos,
     return -1;
 }
 
+static int emm42_wait_gripper_clamp_overlap(uint8_t node_id, int32_t start_pos,
+                                            int32_t target_pos, int timeout_ms,
+                                            int32_t *final_pos,
+                                            uint16_t *final_current_ma)
+{
+    if (mcfg.emm42_clamp_overlap_percent >= 100) {
+        return emm42_wait_gripper_clamp_settle(node_id, target_pos, timeout_ms,
+                                               final_pos, NULL, final_current_ma);
+    }
+
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    int clamp_max_current_ma = gripper_clamp_max_current_for_node(node_id);
+    int32_t last_pos = start_pos;
+    while (esp_timer_get_time() < deadline) {
+        uint8_t status = 0;
+        int32_t pos = 0;
+        uint16_t phase_current_ma = 0;
+        bool have_current = false;
+        if (emm42_read_status_flag(node_id, &status) != 0 ||
+            emm42_read_position_retry(node_id, &pos, 3) != 0) {
+            return -1;
+        }
+        have_current = emm42_read_phase_current(node_id, &phase_current_ma) == 0;
+        if (final_current_ma != NULL && have_current) {
+            *final_current_ma = phase_current_ma;
+        }
+        if (final_pos != NULL) {
+            *final_pos = pos;
+        }
+        last_pos = pos;
+
+        if (have_current && phase_current_ma >= clamp_max_current_ma) {
+            ESP_LOGE(TAG,
+                     "[motion] clamp overlap current too high node=%d current=%umA max=%dmA pos=%ld target=%ld",
+                     node_id, (unsigned)phase_current_ma, clamp_max_current_ma,
+                     (long)pos, (long)target_pos);
+            return -2;
+        }
+
+        if (emm42_reached_clamp_overlap(start_pos, target_pos, pos)) {
+            ESP_LOGW(TAG,
+                     "[motion] clamp overlap reached node=%d start=%ld pos=%ld target=%ld percent=%ld current=%umA",
+                     node_id, (long)start_pos, (long)pos, (long)target_pos,
+                     (long)mcfg.emm42_clamp_overlap_percent,
+                     have_current ? (unsigned)phase_current_ma : 0U);
+            return 0;
+        }
+
+        if ((status & 0x02) != 0 && abs(target_pos - pos) <= mcfg.arm_settle_pos_error) {
+            return 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(EMM42_STALL_POLL_MS));
+    }
+
+    if (final_pos != NULL) {
+        *final_pos = last_pos;
+    }
+    ESP_LOGE(TAG, "Emm42 node %d clamp overlap timeout: target=%ld last=%ld",
+             node_id, (long)target_pos, (long)last_pos);
+    return -1;
+}
+
 static int emm42_wait_motion_targets_mask(const int32_t target_pos[4], int timeout_ms,
                                           int32_t final_pos[4], uint8_t wait_mask)
 {
@@ -1715,6 +1832,136 @@ static int emm42_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
 
     ESP_LOGE(TAG,
              "Emm42 wait motion targets timeout: target=(%ld,%ld,%ld,%ld) last=(%ld,%ld,%ld,%ld)",
+             (long)target_pos[0], (long)target_pos[1], (long)target_pos[2], (long)target_pos[3],
+             (long)final_pos[0], (long)final_pos[1], (long)final_pos[2], (long)final_pos[3]);
+    return -1;
+}
+
+static int emm42_wait_motion_targets_open_overlap(const int32_t target_pos[4],
+                                                  const int32_t start_pos[4],
+                                                  int timeout_ms, int32_t final_pos[4],
+                                                  uint8_t wait_mask, uint8_t open_overlap_mask)
+{
+    const int32_t settle_pos_error = mcfg.arm_settle_pos_error;
+    const int32_t settle_delta = mcfg.arm_stable_delta;
+    const int settle_confirm_count = (int)mcfg.arm_settle_confirm_count;
+    const int64_t stall_grace_us = EMM42_STALL_GRACE_US;
+
+    int64_t start_us = esp_timer_get_time();
+    int64_t deadline = start_us + (int64_t)timeout_ms * 1000;
+    int stable_count[4] = {0};
+    int32_t last_pos[4] = {0};
+    bool have_last[4] = {false};
+    bool done[4] = {false};
+    for (int idx = 0; idx < 4; idx++) {
+        if ((wait_mask & (1u << idx)) == 0) {
+            done[idx] = true;
+            final_pos[idx] = target_pos[idx];
+            g_angles[idx] = target_pos[idx];
+        }
+    }
+
+    while (esp_timer_get_time() < deadline) {
+        bool all_done = true;
+        for (int node_id = 1; node_id <= 4; node_id++) {
+            int idx = node_id - 1;
+            if (done[idx]) {
+                continue;
+            }
+
+            uint8_t status = 0;
+            int32_t pos = 0;
+            if (emm42_read_status_flag((uint8_t)node_id, &status) != 0 ||
+                emm42_read_position_retry((uint8_t)node_id, &pos, 3) != 0) {
+                return -1;
+            }
+            final_pos[idx] = pos;
+            g_angles[idx] = pos;
+
+            int32_t target_error = abs(target_pos[idx] - pos);
+            if ((open_overlap_mask & (1u << idx)) != 0 &&
+                emm42_reached_open_overlap(start_pos[idx], target_pos[idx], pos)) {
+                final_pos[idx] = target_pos[idx];
+                g_angles[idx] = pos;
+                done[idx] = true;
+                ESP_LOGW(TAG,
+                         "Emm42 node %d open overlap reached: start=%ld pos=%ld target=%ld percent=%ld",
+                         node_id, (long)start_pos[idx], (long)pos, (long)target_pos[idx],
+                         (long)mcfg.emm42_open_overlap_percent);
+                continue;
+            }
+            if (target_error <= settle_pos_error) {
+                done[idx] = true;
+                continue;
+            }
+
+            all_done = false;
+            if (have_last[idx] && abs(pos - last_pos[idx]) <= settle_delta) {
+                stable_count[idx]++;
+                if (stable_count[idx] >= settle_confirm_count) {
+                    int32_t stall_pos_error = emm42_near_target_error_for_node(node_id);
+                    uint16_t phase_current_ma = 0;
+                    bool have_current = emm42_read_phase_current((uint8_t)node_id, &phase_current_ma) == 0;
+                    int stall_current_ma = g_gripper_params.stall_current_ma > 0 ?
+                        g_gripper_params.stall_current_ma : EMM42_STALL_CURRENT_MA;
+                    ESP_LOGW(TAG,
+                             "Emm42 node %d motion stable without idle: pos=%ld target=%ld err=%ld delta=%ld stable=%d current=%umA",
+                             node_id, (long)pos, (long)target_pos[idx], (long)target_error,
+                             (long)(pos - last_pos[idx]), stable_count[idx],
+                             have_current ? (unsigned)phase_current_ma : 0U);
+                    if (target_error <= stall_pos_error) {
+                        done[idx] = true;
+                    } else if ((status & 0x02) != 0) {
+                        if (target_error <= EMM42_FINAL_CORRECT_MAX_ERROR) {
+                            ESP_LOGW(TAG,
+                                     "Emm42 node %d idle target correction: pos=%ld target=%ld err=%ld limit=%ld",
+                                     node_id, (long)pos, (long)target_pos[idx],
+                                     (long)target_error, (long)stall_pos_error);
+                            if (emm42_load_target_move_with_profile((uint8_t)node_id, target_pos[idx],
+                                                                    EMM42_FINAL_CORRECT_SPEED,
+                                                                    EMM42_FINAL_CORRECT_ACCEL) != 0 ||
+                                emm42_sync_start() != 0) {
+                                return -1;
+                            }
+                            stable_count[idx] = 0;
+                            have_last[idx] = false;
+                            continue;
+                        }
+                        ESP_LOGE(TAG,
+                                 "Emm42 node %d idle but target error too large: pos=%ld target=%ld err=%ld limit=%ld",
+                                 node_id, (long)pos, (long)target_pos[idx],
+                                 (long)target_error, (long)stall_pos_error);
+                        return -1;
+                    } else if (have_current && phase_current_ma >= stall_current_ma) {
+                        ESP_LOGE(TAG,
+                                 "Emm42 node %d current stall: pos=%ld target=%ld err=%ld current=%umA threshold=%dmA",
+                                 node_id, (long)pos, (long)target_pos[idx],
+                                 (long)target_error, (unsigned)phase_current_ma, stall_current_ma);
+                        return -1;
+                    } else if (!have_current && esp_timer_get_time() - start_us >= stall_grace_us) {
+                        ESP_LOGE(TAG,
+                                 "Emm42 node %d early stall without current data: pos=%ld target=%ld err=%ld stable=%d",
+                                 node_id, (long)pos, (long)target_pos[idx],
+                                 (long)target_error, stable_count[idx]);
+                        return -1;
+                    }
+                }
+            } else {
+                stable_count[idx] = 0;
+            }
+
+            last_pos[idx] = pos;
+            have_last[idx] = true;
+        }
+
+        if (all_done || (done[0] && done[1] && done[2] && done[3])) {
+            return 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(EMM42_STALL_POLL_MS));
+    }
+
+    ESP_LOGE(TAG,
+             "Emm42 wait motion open-overlap timeout: target=(%ld,%ld,%ld,%ld) last=(%ld,%ld,%ld,%ld)",
              (long)target_pos[0], (long)target_pos[1], (long)target_pos[2], (long)target_pos[3],
              (long)final_pos[0], (long)final_pos[1], (long)final_pos[2], (long)final_pos[3]);
     return -1;
@@ -4695,19 +4942,66 @@ static int emm42_move_motion_target_with_profile_mask(const int32_t target_pos[4
     return 0;
 }
 
+static int emm42_move_motion_target_with_profile_mask_open_overlap(const int32_t target_pos[4],
+                                                                   int32_t final_pos[4],
+                                                                   int32_t speed, int32_t accel,
+                                                                   uint8_t wait_mask,
+                                                                   uint8_t open_overlap_mask)
+{
+    int32_t start_pos[4] = {0};
+    if (motion_read_positions(start_pos) != 0) {
+        return -1;
+    }
+
+    for (int node_id = 1; node_id <= 4; node_id++) {
+        if (emm42_set_enable_retry((uint8_t)node_id, true, 3) != 0) {
+            return -1;
+        }
+    }
+    for (int node_id = 1; node_id <= 4; node_id++) {
+        if (emm42_load_target_move_with_profile((uint8_t)node_id, target_pos[node_id - 1],
+                                                speed, accel) != 0) {
+            return -1;
+        }
+    }
+    if (emm42_sync_start() != 0) {
+        return -1;
+    }
+    if (emm42_wait_motion_targets_open_overlap(target_pos, start_pos, 15000,
+                                               final_pos, wait_mask,
+                                               open_overlap_mask) != 0) {
+        int32_t relieved_pos[4] = {0};
+        if (emm42_relieve_stall_load(target_pos, relieved_pos) == 0) {
+            for (int i = 0; i < 4; i++) {
+                final_pos[i] = relieved_pos[i];
+            }
+        }
+        return -1;
+    }
+
+    mc.finger_offset[RIGHT] = final_pos[RIGHT_FINGER_1] - mc.finger_zero[RIGHT];
+    mc.arm_offset[RIGHT]    = final_pos[RIGHT_ARM_2] - mc.arm_zero[RIGHT];
+    mc.finger_offset[LEFT]  = final_pos[LEFT_FINGER_3] - mc.finger_zero[LEFT];
+    mc.arm_offset[LEFT]     = final_pos[LEFT_ARM_4] - mc.arm_zero[LEFT];
+    return 0;
+}
+
 static int emm42_move_motion_target_with_profile(const int32_t target_pos[4], int32_t final_pos[4],
                                                  int32_t speed, int32_t accel)
 {
     return emm42_move_motion_target_with_profile_mask(target_pos, final_pos, speed, accel, EMM42_WAIT_ALL);
 }
 
-static int emm42_move_motion_target_fast_with_wait_mask(const int32_t target_pos[4], int32_t final_pos[4],
-                                                        uint8_t wait_mask)
+static int emm42_move_motion_target_fast_with_open_overlap(const int32_t target_pos[4],
+                                                           int32_t final_pos[4],
+                                                           uint8_t wait_mask,
+                                                           uint8_t open_overlap_mask)
 {
-    return emm42_move_motion_target_with_profile_mask(target_pos, final_pos,
-                                                      emm42_effective_fast_speed(),
-                                                      emm42_effective_fast_accel(),
-                                                      wait_mask);
+    return emm42_move_motion_target_with_profile_mask_open_overlap(target_pos, final_pos,
+                                                                   emm42_effective_fast_speed(),
+                                                                   emm42_effective_fast_accel(),
+                                                                   wait_mask,
+                                                                   open_overlap_mask);
 }
 
 static int emm42_move_motion_target(const int32_t target_pos[4], int32_t final_pos[4])
@@ -4907,8 +5201,10 @@ static int emm42_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
              (long)stage_target[LEFT_FINGER_3], (long)stage_target[LEFT_ARM_4]);
     uint8_t clearance_wait_mask = EMM42_WAIT_ARMS |
         (cmd.left_right == RIGHT ? EMM42_WAIT_F3 : EMM42_WAIT_F1);
-    if (emm42_move_motion_target_fast_with_wait_mask(stage_target, final_pos,
-                                                     clearance_wait_mask) != 0) {
+    uint8_t clearance_open_mask = cmd.left_right == RIGHT ? EMM42_WAIT_F3 : EMM42_WAIT_F1;
+    if (emm42_move_motion_target_fast_with_open_overlap(stage_target, final_pos,
+                                                        clearance_wait_mask,
+                                                        clearance_open_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 staged flip clearance failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5024,8 +5320,10 @@ static int emm42_execute_flip_cmd_sync(motion_cmd cmd, int32_t error[4])
              (long)stage_target[LEFT_FINGER_3], (long)stage_target[LEFT_ARM_4]);
     uint8_t clearance_wait_mask = EMM42_WAIT_ARMS |
         (cmd.left_right == RIGHT ? EMM42_WAIT_F3 : EMM42_WAIT_F1);
-    if (emm42_move_motion_target_fast_with_wait_mask(stage_target, final_pos,
-                                                     clearance_wait_mask) != 0) {
+    uint8_t clearance_open_mask = cmd.left_right == RIGHT ? EMM42_WAIT_F3 : EMM42_WAIT_F1;
+    if (emm42_move_motion_target_fast_with_open_overlap(stage_target, final_pos,
+                                                        clearance_wait_mask,
+                                                        clearance_open_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 sync flip clearance failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5132,8 +5430,10 @@ static int emm42_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
              (long)stage_target[LEFT_FINGER_3], (long)stage_target[LEFT_ARM_4]);
     uint8_t clearance_wait_mask = EMM42_WAIT_ARMS |
         (free_side == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3);
-    if (emm42_move_motion_target_fast_with_wait_mask(stage_target, final_pos,
-                                                     clearance_wait_mask) != 0) {
+    uint8_t clearance_open_mask = free_side == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3;
+    if (emm42_move_motion_target_fast_with_open_overlap(stage_target, final_pos,
+                                                        clearance_wait_mask,
+                                                        clearance_open_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 delayed sync flip clearance failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5286,8 +5586,10 @@ static int emm42_execute_motion_cmd_waypoints(motion_cmd cmd, int32_t error[4])
                  (long)preopen_target[LEFT_FINGER_3], (long)preopen_target[LEFT_ARM_4]);
         uint8_t preopen_wait_mask = EMM42_WAIT_ARMS |
             (cmd.left_right == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3);
-        if (emm42_move_motion_target_fast_with_wait_mask(preopen_target, final_pos,
-                                                         preopen_wait_mask) != 0) {
+        uint8_t preopen_open_mask = cmd.left_right == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3;
+        if (emm42_move_motion_target_fast_with_open_overlap(preopen_target, final_pos,
+                                                            preopen_wait_mask,
+                                                            preopen_open_mask) != 0) {
             emm42_hold_all_axes_current();
             ESP_LOGE(TAG, "Emm42 arm-back pre-open failed: cmd=0x%02X", cmd.cmd);
             return -1;
@@ -5405,10 +5707,23 @@ static int emm42_clamp_side_before_arm_back(int keep_side)
     int32_t final_finger_pos = current_pos[finger_idx];
     bool contact_detected = false;
     uint16_t final_current_ma = 0;
-    int wait_ret = emm42_wait_gripper_clamp_settle(node_id, target_pos, 15000,
+    int wait_ret = 0;
+    if (mcfg.emm42_clamp_overlap_percent < 100) {
+        wait_ret = emm42_wait_gripper_clamp_overlap(node_id, current_pos[finger_idx],
+                                                    target_pos, 15000,
+                                                    &final_finger_pos,
+                                                    &final_current_ma);
+        if (wait_ret == 0) {
+            // The motor keeps moving to target while the next non-conflicting
+            // arm action starts; keep software planning on the commanded clamp.
+            final_finger_pos = target_pos;
+        }
+    } else {
+        wait_ret = emm42_wait_gripper_clamp_settle(node_id, target_pos, 15000,
                                                    &final_finger_pos,
                                                    &contact_detected,
                                                    &final_current_ma);
+    }
     if (wait_ret != 0) {
         emm42_hold_current_position(node_id, NULL);
         ESP_LOGE(TAG, "Emm42 arm-back keep-side clamp failed: side=%s wait_ret=%d current=%umA",
@@ -5468,8 +5783,10 @@ static int emm42_execute_arm_back_cmd(motion_cmd cmd, int32_t error[4])
              (long)target_pos[LEFT_FINGER_3], (long)target_pos[LEFT_ARM_4]);
     uint8_t preopen_wait_mask = EMM42_WAIT_ARMS |
         (cmd.left_right == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3);
-    if (emm42_move_motion_target_fast_with_wait_mask(target_pos, final_pos,
-                                                     preopen_wait_mask) != 0) {
+    uint8_t preopen_open_mask = cmd.left_right == RIGHT ? EMM42_WAIT_F1 : EMM42_WAIT_F3;
+    if (emm42_move_motion_target_fast_with_open_overlap(target_pos, final_pos,
+                                                        preopen_wait_mask,
+                                                        preopen_open_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 arm-back pre-open failed: cmd=0x%02X", cmd.cmd);
         return -1;

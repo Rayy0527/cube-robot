@@ -3097,17 +3097,17 @@ static void camera_task(void *arg)
     uint8_t color_data_background[18][3] = {0}; // HSV背景颜色，用于检测魔方是否存在
     uint8_t color_data_prev[18][3] = {0};       // HSV上一帧颜色 
     uint8_t color_data_current[18][3] = {0};    // HSV当前帧颜色 
-    uint8_t *grey_img = NULL; // 75KB
-    uint8_t *rgb565_out_buf = NULL; // 150KB
+    uint8_t *grey_img = NULL; 
+    uint8_t *rgb565_out_buf = NULL;
     int64_t time_start = 0;
-    bool run_solve_local = true; // 上位机计算还是本地计算还原方式，默认本地计算
+    bool run_solve_local = true; 
     int run_solve_local_char_cnt = 0;
     const int64_t TIME_OUT = 5000000;// 5s
     for(int i=0; i<54; i++){
         g_cube_str[i] = '?';
     }
     g_cube_str[54] = '\0';
-    // 性能测试
+
     if(cfg.performance_test){
         run_solve_test("/spiffs/testcase.txt");
     }
@@ -3118,7 +3118,7 @@ static void camera_task(void *arg)
         ESP_LOGE(TAG, "Camera task stopped because camera initialization failed");
         vTaskDelete(NULL);
     } 
-    // 安装 USB Serial JTAG 驱动
+
     usb_serial_jtag_driver_config_t config = {
         .rx_buffer_size = 512,
         .tx_buffer_size = 128
@@ -3126,10 +3126,6 @@ static void camera_task(void *arg)
     usb_serial_jtag_driver_install(&config);
     // 主循环
     while(true){    
-        // 以非阻塞方式查询调试串口有没有收到‘#’
-        // 连续收到3个‘#’，进入上位机计算模式
-        // 并且通过ESP_LOGI输出特定的字符串，通知上位机
-        // getchar是阻塞的，用不了，需要使用底层的usb_serial_jtag_read_bytes函数
         poll_usb_gripper_shell(&run_solve_local, &run_solve_local_char_cnt);
         if (atomic_exchange(&g_capture_reset, false)) {
             ESP_LOGW(TAG, "reset cube capture state");

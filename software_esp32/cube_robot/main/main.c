@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <math.h>
@@ -36,6 +37,8 @@
 #include "solve.h"
 #include "optimizer.h"
 #include "scramble.h"
+#include "cfop_adapter.h"
+#include "cfop_solver_core.h"
 
 typedef enum {
     CMD_DISABLE_ALL,
@@ -77,6 +80,17 @@ typedef struct{
 #define CAMERA_FLIP_SEQUANCE_2 "R1 L-F R0 L2 L+N R*F L0"
 #define CAMERA_CAPTURE_STABLE_FRAMES 4
 #define EMM42_SAFE_TEST_STEP 6
+#define LOG_COLOR_WHITE "\033[37m"
+#define LOG_COLOR_GREEN "\033[32m"
+#define LOG_COLOR_RESET "\033[0m"
+#define SOLVE_EXECUTION_MAX_STAGES 4
+#define SOLVE_STAGE_PAUSE_MS 5000
+
+typedef enum {
+    CUBE_SOLVER_CFOP = 0,
+    CUBE_SOLVER_MIN2PHASE = 1,
+} cube_solver_mode_t;
+
 typedef struct{
     int background_discard_frames;  // 上电后需要舍弃的帧
     int stabilization_frames;       // 需要的稳定帧数
@@ -95,6 +109,7 @@ typedef struct{
     int hs_equal_level;             // 判断魔方色块采集是否稳定的依据
     char sta_ssid[32];           // STA模式SSID
     char sta_password[64];       // STA模式密码
+    cube_solver_mode_t solver_mode;
 }main_cfg;
 
 typedef enum {
@@ -123,6 +138,7 @@ static QueueHandle_t jpeg_queue = NULL; // 预览图像队列
 static const char *TAG = "main";
 
 static main_cfg cfg;
+static cfop_solver_result_t g_cfop_camera_result;
 static httpd_handle_t camera_httpd = NULL;  // 主服务器
 static httpd_handle_t stream_httpd = NULL;  // 流服务器
 static uint8_t g_color_data[54][3] = {0};   // [H, S, V] 存储颜色数据
@@ -145,6 +161,19 @@ typedef struct{
 } estimate_time;
 static estimate_time g_estimate_time={400, 5000, 300};
 
+typedef struct {
+    bool active;
+    int stage_count;
+    int total_motion_time_ms;
+    char solver_name[16];
+    char stage_name[SOLVE_EXECUTION_MAX_STAGES][8];
+    int stage_time_ms[SOLVE_EXECUTION_MAX_STAGES];
+    int pause_after_ms[SOLVE_EXECUTION_MAX_STAGES];
+    char stage_motion[SOLVE_EXECUTION_MAX_STAGES][MOTION_SEQUENCE_LEN];
+} solve_execution_plan_t;
+
+static solve_execution_plan_t g_solve_execution_plan;
+
 // 估算图像采集翻面时间
 static int update_camera_flip_time(void){
     int time = get_time_motions_str(CAMERA_FLIP_SEQUANCE_1);
@@ -157,6 +186,7 @@ static int update_camera_flip_time(void){
 }
 
 static char g_cube_str[55];
+static char g_white_green_pos[3] = {0};
 
 // PWM配置
 #define LEDC_TIMER          LEDC_TIMER_0
@@ -204,6 +234,11 @@ static void print_gripper_shell_help(void)
     ESP_LOGI(TAG, "  gm <motions>");
     ESP_LOGI(TAG, "  gf <formula>");
     ESP_LOGI(TAG, "  gx <formula>");
+    ESP_LOGI(TAG, "  cfop <formula>");
+    ESP_LOGI(TAG, "  cfop formula <formula>");
+    ESP_LOGI(TAG, "  cfop facelets <URFDLB facelets>");
+    ESP_LOGI(TAG, "  cfop camera");
+    ESP_LOGI(TAG, "  cfop self");
     ESP_LOGI(TAG, "  gt <r|l> <+|-|*>");
     ESP_LOGI(TAG, "  gi [interval_ms]");
     ESP_LOGI(TAG, "  gcur [interval_ms]");
@@ -276,6 +311,394 @@ static bool queue_formula_motion_sequence(const char *formula)
     return queue_shell_motion_sequence(motion_sequence, CMD_MOTIONS);
 }
 
+static const char *cfop_status_name(int status)
+{
+    switch (status) {
+    case CFOP_OK:
+        return "ok";
+    case CFOP_ERR_ARG:
+        return "arg";
+    case CFOP_ERR_FACELETS:
+        return "facelets";
+    case CFOP_ERR_TOKEN:
+        return "token";
+    case CFOP_ERR_OUTPUT:
+        return "output";
+    case CFOP_ERR_UNSOLVED:
+        return "unsolved";
+    default:
+        return "unknown";
+    }
+}
+
+static const char *cfop_solver_status_name(int status)
+{
+    switch (status) {
+    case CFOP_SOLVER_OK:
+        return "ok";
+    case CFOP_SOLVER_ERR_ARG:
+        return "arg";
+    case CFOP_SOLVER_ERR_FACELETS:
+        return "facelets";
+    case CFOP_SOLVER_ERR_TABLES:
+        return "tables";
+    case CFOP_SOLVER_ERR_VALIDATE:
+        return "validate";
+    case CFOP_SOLVER_ERR_CROSS:
+        return "cross";
+    case CFOP_SOLVER_ERR_F2L:
+        return "f2l";
+    case CFOP_SOLVER_ERR_OLL:
+        return "oll";
+    case CFOP_SOLVER_ERR_PLL:
+        return "pll";
+    case CFOP_SOLVER_ERR_ADAPT:
+        return "adapt";
+    default:
+        return "unknown";
+    }
+}
+
+static void log_cfop_stage_raw(const char *stage, const char *formula)
+{
+    ESP_LOGI(TAG, LOG_COLOR_WHITE "[cfop-camera] %s_raw=%s" LOG_COLOR_RESET,
+             stage, (formula != NULL && formula[0] != '\0') ? formula : "");
+}
+
+static void log_cfop_stage_robot(const char *stage, const char *formula)
+{
+    ESP_LOGI(TAG, LOG_COLOR_GREEN "[cfop-camera] %s_robot=%s" LOG_COLOR_RESET,
+             stage, (formula != NULL && formula[0] != '\0') ? formula : "");
+}
+
+static void log_cfop_formula_check(const cfop_formula_check_t *check)
+{
+    if (check == NULL) {
+        return;
+    }
+    ESP_LOGI(TAG, "[cfop] status=%s(%d)", cfop_status_name(check->status), check->status);
+    if (check->formula_valid) {
+        ESP_LOGI(TAG, "[cfop] human_formula=%s", check->formula.human_formula);
+        ESP_LOGI(TAG, "[cfop] robot_formula=%s", check->formula.robot_formula);
+        ESP_LOGI(TAG, "[cfop] orientation_before=%s", check->formula.orientation_before);
+        ESP_LOGI(TAG, "[cfop] orientation_after=%s", check->formula.orientation_after);
+    }
+    if (check->apply_valid) {
+        ESP_LOGI(TAG, "[cfop] actual_facelets=%s", check->actual_facelets);
+        ESP_LOGI(TAG, "[cfop] verified=%s", check->verified ? "true" : "false");
+    }
+}
+
+static int cfop_log_face_offset(char face)
+{
+    switch (face) {
+    case 'U':
+        return 0;
+    case 'R':
+        return 9;
+    case 'F':
+        return 18;
+    case 'D':
+        return 27;
+    case 'L':
+        return 36;
+    case 'B':
+        return 45;
+    default:
+        return -1;
+    }
+}
+
+static char cfop_log_face_from_index(int index)
+{
+    static const char face_order[6] = {'U', 'R', 'F', 'D', 'L', 'B'};
+    if (index < 0 || index >= CFOP_FACELETS_LEN) {
+        return '\0';
+    }
+    return face_order[index / 9];
+}
+
+static char cfop_log_opposite_face(char face)
+{
+    switch (face) {
+    case 'U':
+        return 'D';
+    case 'D':
+        return 'U';
+    case 'R':
+        return 'L';
+    case 'L':
+        return 'R';
+    case 'F':
+        return 'B';
+    case 'B':
+        return 'F';
+    default:
+        return '\0';
+    }
+}
+
+static bool cfop_log_cubie_has_face(const uint8_t *indices, size_t count, char face)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (cfop_log_face_from_index(indices[i]) == face) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void cfop_log_make_center_solved_facelets(const char facelets[55], char solved[55])
+{
+    for (int face = 0; face < 6; face++) {
+        int offset = face * 9;
+        char center = facelets[offset + 4];
+        for (int i = 0; i < 9; i++) {
+            solved[offset + i] = center;
+        }
+    }
+    solved[CFOP_FACELETS_LEN] = '\0';
+}
+
+static bool cfop_log_indices_match_target(const char state[55],
+                                          const char target[55],
+                                          const uint8_t *indices,
+                                          size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (state[indices[i]] != target[indices[i]]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool cfop_log_cross_ok(const char state[55], const char target[55], char bottom_face)
+{
+    static const uint8_t edges[12][2] = {
+        {7, 19},  {5, 10},  {1, 46},  {3, 37},
+        {28, 25}, {32, 16}, {34, 52}, {30, 43},
+        {23, 12}, {21, 41}, {48, 14}, {50, 39}
+    };
+    int matched = 0;
+    for (int i = 0; i < 12; i++) {
+        if (!cfop_log_cubie_has_face(edges[i], 2, bottom_face)) {
+            continue;
+        }
+        if (!cfop_log_indices_match_target(state, target, edges[i], 2)) {
+            return false;
+        }
+        matched++;
+    }
+    return matched == 4;
+}
+
+static bool cfop_log_f2l_ok(const char state[55], const char target[55], char top_face)
+{
+    static const uint8_t edges[12][2] = {
+        {7, 19},  {5, 10},  {1, 46},  {3, 37},
+        {28, 25}, {32, 16}, {34, 52}, {30, 43},
+        {23, 12}, {21, 41}, {48, 14}, {50, 39}
+    };
+    static const uint8_t corners[8][3] = {
+        {8, 20, 9}, {2, 11, 45}, {0, 47, 36}, {6, 38, 18},
+        {29, 15, 26}, {27, 24, 44}, {33, 42, 53}, {35, 51, 17}
+    };
+    for (int i = 0; i < 12; i++) {
+        if (cfop_log_cubie_has_face(edges[i], 2, top_face)) {
+            continue;
+        }
+        if (!cfop_log_indices_match_target(state, target, edges[i], 2)) {
+            return false;
+        }
+    }
+    for (int i = 0; i < 8; i++) {
+        if (cfop_log_cubie_has_face(corners[i], 3, top_face)) {
+            continue;
+        }
+        if (!cfop_log_indices_match_target(state, target, corners[i], 3)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool cfop_log_oll_ok(const char state[55], char top_face)
+{
+    int offset = cfop_log_face_offset(top_face);
+    if (offset < 0) {
+        return false;
+    }
+    char top_color = state[offset + 4];
+    for (int i = 0; i < 9; i++) {
+        if (state[offset + i] != top_color) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool cfop_log_solved_ok(const char state[55], const char target[55])
+{
+    return strncmp(state, target, CFOP_FACELETS_LEN) == 0;
+}
+
+static void cfop_log_restore_centers(const char reference[55], char facelets[55])
+{
+    static const int center_indices[6] = {4, 13, 22, 31, 40, 49};
+    for (int i = 0; i < 6; i++) {
+        facelets[center_indices[i]] = reference[center_indices[i]];
+    }
+}
+
+static int cfop_log_apply_stage(const char *stage,
+                                const char *formula,
+                                char current[55],
+                                char next[55])
+{
+    if (formula == NULL || formula[0] == '\0') {
+        memcpy(next, current, CFOP_FACELETS_LEN + 1);
+        ESP_LOGI(TAG, "[cfop-camera] verify_%s_apply=skipped_empty", stage);
+        return CFOP_OK;
+    }
+
+    int ret = cfop_apply_robot_formula(current, formula, next);
+    ESP_LOGI(TAG, "[cfop-camera] verify_%s_apply=%s(%d)",
+             stage, cfop_status_name(ret), ret);
+    if (ret != CFOP_OK) {
+        memcpy(next, current, CFOP_FACELETS_LEN + 1);
+    } else {
+        cfop_log_restore_centers(current, next);
+    }
+    return ret;
+}
+
+static void log_cfop_camera_stage_verify(const char start_facelets[55],
+                                         const char white_green_pos[3],
+                                         const cfop_solver_result_t *result)
+{
+    if (start_facelets == NULL || white_green_pos == NULL || result == NULL) {
+        return;
+    }
+
+    char bottom_face = white_green_pos[0];
+    char top_face = cfop_log_opposite_face(bottom_face);
+    if (cfop_log_face_offset(bottom_face) < 0 || cfop_log_face_offset(top_face) < 0) {
+        ESP_LOGW(TAG, "[cfop-camera] verify_stage skipped: invalid bottom/top face");
+        return;
+    }
+
+    static char target[55];
+    static char current[55];
+    static char next[55];
+    cfop_log_make_center_solved_facelets(start_facelets, target);
+    memcpy(current, start_facelets, CFOP_FACELETS_LEN + 1);
+
+    ESP_LOGI(TAG, "[cfop-camera] verify_target_facelets=%s", target);
+    ESP_LOGI(TAG, "[cfop-camera] verify_bottom_face=%c top_face=%c",
+             bottom_face, top_face);
+
+    int ret = cfop_log_apply_stage("Cross", result->cross_robot, current, next);
+    ESP_LOGI(TAG, "[cfop-camera] after_Cross_facelets=%s", next);
+    ESP_LOGI(TAG, "[cfop-camera] check_Cross=%s",
+             (ret == CFOP_OK && cfop_log_cross_ok(next, target, bottom_face)) ? "true" : "false");
+    memcpy(current, next, CFOP_FACELETS_LEN + 1);
+
+    ret = cfop_log_apply_stage("F2L", result->f2l_robot, current, next);
+    ESP_LOGI(TAG, "[cfop-camera] after_F2L_facelets=%s", next);
+    ESP_LOGI(TAG, "[cfop-camera] check_F2L=%s",
+             (ret == CFOP_OK && cfop_log_f2l_ok(next, target, top_face)) ? "true" : "false");
+    memcpy(current, next, CFOP_FACELETS_LEN + 1);
+
+    ret = cfop_log_apply_stage("OLL", result->oll_robot, current, next);
+    ESP_LOGI(TAG, "[cfop-camera] after_OLL_facelets=%s", next);
+    ESP_LOGI(TAG, "[cfop-camera] check_OLL=%s",
+             (ret == CFOP_OK && cfop_log_oll_ok(next, top_face)) ? "true" : "false");
+    memcpy(current, next, CFOP_FACELETS_LEN + 1);
+
+    ret = cfop_log_apply_stage("PLL", result->pll_robot, current, next);
+    ESP_LOGI(TAG, "[cfop-camera] after_PLL_facelets=%s", next);
+    ESP_LOGI(TAG, "[cfop-camera] check_PLL_solved=%s",
+             (ret == CFOP_OK && cfop_log_solved_ok(next, target)) ? "true" : "false");
+}
+
+static bool print_cfop_check(const char *formula)
+{
+    cfop_formula_check_t check;
+    int ret = cfop_check_formula(formula, CFOP_SOLVED_FACELETS, NULL, &check);
+    log_cfop_formula_check(&check);
+    ESP_LOGI(TAG, "[cfop] formula_check_done ret=%d", ret);
+    return true;
+}
+
+static bool print_cfop_facelets_check(const char *facelets)
+{
+    cfop_facelets_check_t check;
+    int ret = cfop_check_facelets(facelets, &check);
+    ESP_LOGI(TAG, "[cfop] facelets_status=%s(%d)", cfop_status_name(ret), ret);
+    if (ret == CFOP_OK) {
+        ESP_LOGI(TAG, "[cfop] robot_facelets=%s", check.robot_facelets);
+        ESP_LOGI(TAG, "[cfop] solver_facelets=%s", check.solver_facelets);
+    }
+    return true;
+}
+
+static bool run_cfop_camera_test_from_facelets(const char facelets[55], const char white_green_pos[3])
+{
+    ESP_LOGI(TAG, "[cfop-camera] begin");
+    ESP_LOGI(TAG, "[cfop-camera] recognized_facelets=%s", facelets);
+    if (white_green_pos == NULL || white_green_pos[0] == '\0' || white_green_pos[1] == '\0') {
+        ESP_LOGE(TAG, "[cfop-camera] stop: missing white/green center positions");
+        return false;
+    }
+    ESP_LOGI(TAG, "[cfop-camera] white_center=%c green_center=%c target=D_white,F_green",
+             white_green_pos[0], white_green_pos[1]);
+
+    cfop_facelets_check_t facelets_check;
+    int ret = cfop_check_facelets(facelets, &facelets_check);
+    ESP_LOGI(TAG, "[cfop-camera] facelets_valid=%s status=%s(%d)",
+             ret == CFOP_OK ? "true" : "false", cfop_status_name(ret), ret);
+    if (ret != CFOP_OK) {
+        ESP_LOGE(TAG, "[cfop-camera] stop: invalid camera facelets");
+        return false;
+    }
+    ESP_LOGI(TAG, "[cfop-camera] robot_facelets=%s", facelets_check.robot_facelets);
+    ESP_LOGI(TAG, "[cfop-camera] solver_facelets=%s", facelets_check.solver_facelets);
+
+    ret = cfop_solver_solve_camera_facelets(facelets, white_green_pos, &g_cfop_camera_result);
+    ESP_LOGI(TAG, "[cfop-camera] backend=d4m4s74_cfop status=%s(%d)",
+             cfop_solver_status_name(ret), ret);
+    ESP_LOGI(TAG, "[cfop-camera] normalization_map=%s", g_cfop_camera_result.normalization_map);
+    ESP_LOGI(TAG, "[cfop-camera] normalized_facelets=%s", g_cfop_camera_result.normalized_facelets);
+    ESP_LOGI(TAG, "[cfop-camera] normalized_centers U=%c R=%c F=%c D=%c L=%c B=%c",
+             g_cfop_camera_result.normalized_facelets[4],
+             g_cfop_camera_result.normalized_facelets[13],
+             g_cfop_camera_result.normalized_facelets[22],
+             g_cfop_camera_result.normalized_facelets[31],
+             g_cfop_camera_result.normalized_facelets[40],
+             g_cfop_camera_result.normalized_facelets[49]);
+    ESP_LOGI(TAG, "[cfop-camera] solved_input=%s cfop_solved=%s",
+             g_cfop_camera_result.solved_input ? "true" : "false",
+             g_cfop_camera_result.cfop_solved ? "true" : "false");
+    log_cfop_stage_raw("Cross", g_cfop_camera_result.cross);
+    log_cfop_stage_robot("Cross", g_cfop_camera_result.cross_robot);
+    log_cfop_stage_raw("F2L", g_cfop_camera_result.f2l);
+    log_cfop_stage_robot("F2L", g_cfop_camera_result.f2l_robot);
+    log_cfop_stage_raw("OLL", g_cfop_camera_result.oll);
+    log_cfop_stage_robot("OLL", g_cfop_camera_result.oll_robot);
+    log_cfop_stage_raw("PLL", g_cfop_camera_result.pll);
+    log_cfop_stage_robot("PLL", g_cfop_camera_result.pll_robot);
+    ESP_LOGI(TAG, LOG_COLOR_WHITE "[cfop-camera] full_formula_raw=%s" LOG_COLOR_RESET,
+             g_cfop_camera_result.full_formula);
+    ESP_LOGI(TAG, LOG_COLOR_GREEN "[cfop-camera] full_formula_robot=%s" LOG_COLOR_RESET,
+             g_cfop_camera_result.full_formula_robot);
+    if (ret == CFOP_SOLVER_OK) {
+        log_cfop_camera_stage_verify(facelets, white_green_pos, &g_cfop_camera_result);
+    }
+    ESP_LOGI(TAG, "[cfop-camera] end ok=%s", ret == CFOP_SOLVER_OK ? "true" : "false");
+    return ret == CFOP_SOLVER_OK;
+}
+
 static bool queue_shell_motion_sequence(const char *sequence, motion_cmd_t type)
 {
     if (sequence == NULL) {
@@ -338,6 +761,58 @@ static bool run_coupled_motion_sequence_from_shell(void)
     return true;
 }
 
+static bool run_solve_execution_plan(void)
+{
+    solve_execution_plan_t *plan = &g_solve_execution_plan;
+    if (!plan->active || plan->stage_count <= 0 ||
+        plan->stage_count > SOLVE_EXECUTION_MAX_STAGES) {
+        ESP_LOGE(TAG, "solve execution plan is empty or invalid");
+        return false;
+    }
+
+    ESP_LOGI(TAG, "[solve] execute solver=%s stages=%d estimated=%dms",
+             plan->solver_name, plan->stage_count, plan->total_motion_time_ms);
+    enable_all();
+    if (two_finger_clamp() != 0) {
+        ESP_LOGE(TAG, "[solve] execution aborted: clamp failed");
+        return false;
+    }
+
+    for (int i = 0; i < plan->stage_count; i++) {
+        if (i > 0) {
+            ESP_LOGI(TAG, "[solve] clamp both sides before %s", plan->stage_name[i]);
+            if (two_finger_clamp() != 0) {
+                ESP_LOGE(TAG, "[solve] clamp failed before %s", plan->stage_name[i]);
+                return false;
+            }
+        }
+        ESP_LOGI(TAG, "[solve] %s start (%d/%d): %s",
+                 plan->stage_name[i], i + 1, plan->stage_count,
+                 plan->stage_motion[i]);
+        if (motions(plan->stage_motion[i]) != 0) {
+            ESP_LOGE(TAG, "[solve] %s failed", plan->stage_name[i]);
+            return false;
+        }
+        ESP_LOGI(TAG, "[solve] %s complete", plan->stage_name[i]);
+
+        if (plan->pause_after_ms[i] > 0) {
+            ESP_LOGI(TAG, "[solve] prepare cube before pause after %s",
+                     plan->stage_name[i]);
+            if (two_finger_prepare() != 0) {
+                ESP_LOGE(TAG, "[solve] prepare failed before pause after %s",
+                         plan->stage_name[i]);
+                return false;
+            }
+            ESP_LOGI(TAG, "[solve] pause %dms after %s",
+                     plan->pause_after_ms[i], plan->stage_name[i]);
+            vTaskDelay(pdMS_TO_TICKS(plan->pause_after_ms[i]));
+        }
+    }
+
+    plan->active = false;
+    return true;
+}
+
 static void finish_motion_sequence_for_cube_removal(void)
 {
     ESP_LOGI(TAG, "motion sequence finished: gc then gp for cube removal");
@@ -375,6 +850,24 @@ static bool handle_gripper_shell_line(const char *line)
     }
     if (strncmp(line, "gx ", 3) == 0) {
         return queue_formula_motion_sequence(line + 3);
+    }
+    if (strcmp(line, "cfop self") == 0) {
+        int ret = cfop_adapter_self_test();
+        ESP_LOGI(TAG, "[cfop] self_test=%s ret=%d", ret == CFOP_OK ? "true" : "false", ret);
+        return true;
+    }
+    if (strcmp(line, "cfop camera") == 0) {
+        run_cfop_camera_test_from_facelets(g_cube_str, g_white_green_pos);
+        return true;
+    }
+    if (strncmp(line, "cfop facelets ", 14) == 0) {
+        return print_cfop_facelets_check(line + 14);
+    }
+    if (strncmp(line, "cfop formula ", 13) == 0) {
+        return print_cfop_check(line + 13);
+    }
+    if (strncmp(line, "cfop ", 5) == 0) {
+        return print_cfop_check(line + 5);
     }
     int current_monitor_interval_ms = 100;
     if (strcmp(line, "gi") == 0 || strcmp(line, "gcur") == 0 ||
@@ -510,6 +1003,8 @@ static int load_main_cfg(const char* file_path) {
     }
 
     // 定义所有配置项的标记
+    cfg.solver_mode = CUBE_SOLVER_CFOP;
+
     typedef struct {
         bool background_discard_frames;
         bool stabilization_frames;
@@ -522,6 +1017,7 @@ static int load_main_cfg(const char* file_path) {
         bool camera_ae_level;
         bool color_detect_points;
         bool auto_cube_detect;
+        bool solver_mode;
         bool performance_test;
         bool scramble_sequence;
         bool hs_equal_level;
@@ -589,6 +1085,18 @@ static int load_main_cfg(const char* file_path) {
             else if (strcmp(key, "AUTO_CUBE_DETECT") == 0) {
                 cfg.auto_cube_detect = atoi(value);
                 flags.auto_cube_detect = true;
+            }
+            else if (strcmp(key, "SOLVER_MODE") == 0) {
+                if (strcasecmp(value, "CFOP") == 0 || strcmp(value, "0") == 0) {
+                    cfg.solver_mode = CUBE_SOLVER_CFOP;
+                    flags.solver_mode = true;
+                } else if (strcasecmp(value, "MIN2PHASE") == 0 || strcmp(value, "1") == 0) {
+                    cfg.solver_mode = CUBE_SOLVER_MIN2PHASE;
+                    flags.solver_mode = true;
+                } else {
+                    ESP_LOGE(TAG, "Invalid SOLVER_MODE: %s", value);
+                    error_count++;
+                }
             }
             else if (strcmp(key, "PERFORMANCE_TEST") == 0) {
                 cfg.performance_test = atoi(value);
@@ -675,6 +1183,7 @@ static int load_main_cfg(const char* file_path) {
     CHECK_FLAG(flags.camera_ae_level,           "CAMERA_AE_LEVEL");
     CHECK_FLAG(flags.color_detect_points,       "COLOR_DETECT_POINTS");
     CHECK_FLAG(flags.auto_cube_detect,          "AUTO_CUBE_DETECT");
+    CHECK_FLAG_WARN(flags.solver_mode,          "SOLVER_MODE (defaults to CFOP)");
     CHECK_FLAG(flags.performance_test,          "PERFORMANCE_TEST");
     CHECK_FLAG(flags.scramble_sequence,         "SCRAMBLE_SEQUENCE");
     CHECK_FLAG(flags.hs_equal_level,            "HS_EQUAL_LEVEL");
@@ -1358,6 +1867,240 @@ static esp_err_t send_http_err(httpd_req_t *req, const char *msg)
     return ESP_FAIL;
 }
 
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    return -1;
+}
+
+static void url_decode_inplace(char *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    char *src = s;
+    char *dst = s;
+    while (*src != '\0') {
+        if (*src == '+') {
+            *dst++ = ' ';
+            src++;
+        } else if (src[0] == '%' && hex_value(src[1]) >= 0 && hex_value(src[2]) >= 0) {
+            *dst++ = (char)((hex_value(src[1]) << 4) | hex_value(src[2]));
+            src += 3;
+        } else {
+            *dst++ = *src++;
+        }
+    }
+    *dst = '\0';
+}
+
+static bool get_form_value(const char *payload, const char *key, char *out, size_t out_size)
+{
+    if (payload == NULL || key == NULL || out == NULL || out_size == 0) {
+        return false;
+    }
+    if (httpd_query_key_value(payload, key, out, out_size) != ESP_OK) {
+        return false;
+    }
+    url_decode_inplace(out);
+    return true;
+}
+
+static esp_err_t read_small_http_body(httpd_req_t *req, char *body, size_t body_size)
+{
+    if (req == NULL || body == NULL || body_size == 0) {
+        return ESP_FAIL;
+    }
+    body[0] = '\0';
+    if (req->content_len <= 0) {
+        return ESP_OK;
+    }
+    if ((size_t)req->content_len >= body_size) {
+        return send_http_err(req, "body too large");
+    }
+
+    int remaining = req->content_len;
+    int received = 0;
+    while (remaining > 0) {
+        int ret = httpd_req_recv(req, body + received, remaining);
+        if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (ret <= 0) {
+            return ESP_FAIL;
+        }
+        received += ret;
+        remaining -= ret;
+    }
+    body[received] = '\0';
+    return ESP_OK;
+}
+
+static void json_append_raw(char **cursor, size_t *remaining, const char *text)
+{
+    if (cursor == NULL || *cursor == NULL || remaining == NULL || *remaining == 0 || text == NULL) {
+        return;
+    }
+    int written = snprintf(*cursor, *remaining, "%s", text);
+    if (written < 0) {
+        return;
+    }
+    if ((size_t)written >= *remaining) {
+        *cursor += *remaining - 1;
+        *remaining = 1;
+        return;
+    }
+    *cursor += written;
+    *remaining -= written;
+}
+
+static void json_append_pair_string(char **cursor, size_t *remaining,
+                                    const char *key, const char *value, bool comma)
+{
+    char prefix[64];
+    snprintf(prefix, sizeof(prefix), "%s\"%s\":\"", comma ? "," : "", key);
+    json_append_raw(cursor, remaining, prefix);
+    if (value != NULL) {
+        for (const char *p = value; *p != '\0'; p++) {
+            char escaped[8];
+            if (*p == '"' || *p == '\\') {
+                snprintf(escaped, sizeof(escaped), "\\%c", *p);
+                json_append_raw(cursor, remaining, escaped);
+            } else if (*p == '\n') {
+                json_append_raw(cursor, remaining, "\\n");
+            } else if (*p == '\r') {
+                json_append_raw(cursor, remaining, "\\r");
+            } else {
+                escaped[0] = *p;
+                escaped[1] = '\0';
+                json_append_raw(cursor, remaining, escaped);
+            }
+        }
+    }
+    json_append_raw(cursor, remaining, "\"");
+}
+
+static void json_append_pair_int(char **cursor, size_t *remaining,
+                                 const char *key, int value, bool comma)
+{
+    char item[64];
+    snprintf(item, sizeof(item), "%s\"%s\":%d", comma ? "," : "", key, value);
+    json_append_raw(cursor, remaining, item);
+}
+
+static void json_append_pair_bool(char **cursor, size_t *remaining,
+                                  const char *key, bool value, bool comma)
+{
+    char item[64];
+    snprintf(item, sizeof(item), "%s\"%s\":%s", comma ? "," : "", key, value ? "true" : "false");
+    json_append_raw(cursor, remaining, item);
+}
+
+static esp_err_t cfop_check_handler(httpd_req_t *req)
+{
+    static char payload[1024];
+    static char formula[CFOP_FORMULA_LEN];
+    static char response[4096];
+    static cfop_facelets_check_t facelets_check;
+    static cfop_formula_check_t formula_check;
+    memset(payload, 0, sizeof(payload));
+    memset(formula, 0, sizeof(formula));
+    memset(response, 0, sizeof(response));
+
+    if (req->method == HTTP_GET) {
+        httpd_req_get_url_query_str(req, payload, sizeof(payload));
+    } else if (read_small_http_body(req, payload, sizeof(payload)) != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    char facelets[CFOP_FACELETS_LEN + 1] = {0};
+    char from[CFOP_FACELETS_LEN + 1] = {0};
+    char expect[CFOP_FACELETS_LEN + 1] = {0};
+    bool has_formula = get_form_value(payload, "formula", formula, sizeof(formula));
+    bool has_facelets = get_form_value(payload, "facelets", facelets, sizeof(facelets));
+    bool has_from = get_form_value(payload, "from", from, sizeof(from));
+    bool has_expect = get_form_value(payload, "expect", expect, sizeof(expect));
+
+    if (!has_formula && !has_facelets && payload[0] != '\0' && strchr(payload, '=') == NULL) {
+        strncpy(formula, payload, sizeof(formula) - 1);
+        url_decode_inplace(formula);
+        has_formula = true;
+    }
+    if (!has_formula && !has_facelets) {
+        return send_http_err(req, "missing formula or facelets");
+    }
+    if (has_formula && has_facelets && !has_from) {
+        strncpy(from, facelets, sizeof(from) - 1);
+        has_from = true;
+    }
+    if (has_formula && has_from && !has_expect) {
+        strncpy(expect, CFOP_SOLVED_FACELETS, sizeof(expect) - 1);
+        has_expect = true;
+    }
+
+    memset(&facelets_check, 0, sizeof(facelets_check));
+    memset(&formula_check, 0, sizeof(formula_check));
+
+    int facelets_ret = CFOP_OK;
+    int formula_ret = CFOP_OK;
+    if (has_facelets) {
+        facelets_ret = cfop_check_facelets(facelets, &facelets_check);
+    }
+    if (has_formula) {
+        formula_ret = cfop_check_formula(formula,
+                                         has_from ? from : NULL,
+                                         has_expect ? expect : NULL,
+                                         &formula_check);
+    }
+
+    bool ok = (!has_facelets || facelets_ret == CFOP_OK) &&
+              (!has_formula || formula_ret == CFOP_OK);
+    char *cursor = response;
+    size_t remaining = sizeof(response);
+    json_append_raw(&cursor, &remaining, "{");
+    json_append_pair_bool(&cursor, &remaining, "ok", ok, false);
+
+    if (has_facelets) {
+        json_append_raw(&cursor, &remaining, ",\"facelets_check\":{");
+        json_append_pair_int(&cursor, &remaining, "status", facelets_check.status, false);
+        json_append_pair_string(&cursor, &remaining, "status_name", cfop_status_name(facelets_check.status), true);
+        json_append_pair_bool(&cursor, &remaining, "valid", facelets_check.facelets_valid != 0, true);
+        json_append_pair_string(&cursor, &remaining, "robot_facelets", facelets_check.robot_facelets, true);
+        json_append_pair_string(&cursor, &remaining, "solver_facelets", facelets_check.solver_facelets, true);
+        json_append_raw(&cursor, &remaining, "}");
+    }
+
+    if (has_formula) {
+        json_append_raw(&cursor, &remaining, ",\"formula_check\":{");
+        json_append_pair_int(&cursor, &remaining, "status", formula_check.status, false);
+        json_append_pair_string(&cursor, &remaining, "status_name", cfop_status_name(formula_check.status), true);
+        json_append_pair_bool(&cursor, &remaining, "formula_valid", formula_check.formula_valid != 0, true);
+        json_append_pair_bool(&cursor, &remaining, "apply_valid", formula_check.apply_valid != 0, true);
+        json_append_pair_bool(&cursor, &remaining, "verified", formula_check.verified != 0, true);
+        json_append_pair_string(&cursor, &remaining, "human_formula", formula_check.formula.human_formula, true);
+        json_append_pair_string(&cursor, &remaining, "robot_formula", formula_check.formula.robot_formula, true);
+        json_append_pair_string(&cursor, &remaining, "orientation_before", formula_check.formula.orientation_before, true);
+        json_append_pair_string(&cursor, &remaining, "orientation_after", formula_check.formula.orientation_after, true);
+        json_append_pair_string(&cursor, &remaining, "from_facelets", formula_check.from_facelets, true);
+        json_append_pair_string(&cursor, &remaining, "expected_facelets", formula_check.expected_facelets, true);
+        json_append_pair_string(&cursor, &remaining, "actual_facelets", formula_check.actual_facelets, true);
+        json_append_raw(&cursor, &remaining, "}");
+    }
+
+    json_append_raw(&cursor, &remaining, "}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
 static int spiffs_replace_file(const char *tmp_path, const char *dst_path)
 {
     char bak_path[96];
@@ -1974,6 +2717,22 @@ void setup_servers(void) {
         };
         httpd_register_uri_handler(camera_httpd, &cfg_download);
 
+        httpd_uri_t cfop_check_get = {
+            .uri = "/cfop/check",
+            .method = HTTP_GET,
+            .handler = cfop_check_handler,
+            .user_ctx = NULL
+        };
+        httpd_register_uri_handler(camera_httpd, &cfop_check_get);
+
+        httpd_uri_t cfop_check_post = {
+            .uri = "/cfop/check",
+            .method = HTTP_POST,
+            .handler = cfop_check_handler,
+            .user_ctx = NULL
+        };
+        httpd_register_uri_handler(camera_httpd, &cfop_check_post);
+
     } else {
         ESP_LOGE(TAG, "Failed to start main HTTP server on port %d", config.server_port);
     }
@@ -2136,10 +2895,14 @@ void motion_task(void *arg)
             }
         } else if (msg.type == CMD_MOTIONS) {
             atomic_store(&g_motor_enable, true);
-            if (run_coupled_motion_sequence_from_shell()) {
+            bool executed = g_solve_execution_plan.active
+                ? run_solve_execution_plan()
+                : run_coupled_motion_sequence_from_shell();
+            if (executed) {
                 finish_motion_sequence_for_cube_removal();
                 atomic_store(&g_flip_completed, true);
             } else {
+                g_solve_execution_plan.active = false;
                 atomic_store(&g_motor_error, true);
             }
         } else if (msg.type == CMD_MOTIONS_DIRECT) {
@@ -2259,8 +3022,14 @@ void motion_task(void *arg)
                 break;
             case CMD_MOTIONS: 
                 if(motor_enable){
-                    two_finger_clamp();
-                    if(motions(g_motion_sequence) != 0){
+                    bool executed = false;
+                    if (g_solve_execution_plan.active) {
+                        executed = run_solve_execution_plan();
+                    } else if (two_finger_clamp() == 0 && motions(g_motion_sequence) == 0) {
+                        executed = true;
+                    }
+                    if(!executed){
+                        g_solve_execution_plan.active = false;
                         atomic_store(&g_motor_error, true);
                         disable_all();
                     }else{
@@ -2796,6 +3565,137 @@ static int run_solve(const char facelets[55], char *motion_sequence, int motion_
 }
 
 // 魔方解算测试程序
+static const char *cube_solver_mode_name(cube_solver_mode_t mode)
+{
+    return mode == CUBE_SOLVER_MIN2PHASE ? "MIN2PHASE" : "CFOP";
+}
+
+static bool cube_facelets_are_solved(const char facelets[55])
+{
+    if (facelets == NULL) {
+        return false;
+    }
+    for (int face = 0; face < 6; face++) {
+        int offset = face * 9;
+        char center = facelets[offset + 4];
+        if (center == '\0') {
+            return false;
+        }
+        for (int i = 0; i < 9; i++) {
+            if (facelets[offset + i] != center) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void clear_solve_execution_plan(void)
+{
+    memset(&g_solve_execution_plan, 0, sizeof(g_solve_execution_plan));
+}
+
+static bool add_formula_to_solve_execution_plan(const char *stage_name,
+                                                const char *formula,
+                                                char current_state[3])
+{
+    if (formula == NULL || formula[0] == '\0') {
+        ESP_LOGI(TAG, "[solve] %s has no moves", stage_name);
+        return true;
+    }
+
+    solve_execution_plan_t *plan = &g_solve_execution_plan;
+    if (plan->stage_count >= SOLVE_EXECUTION_MAX_STAGES) {
+        ESP_LOGE(TAG, "[solve] too many execution stages");
+        return false;
+    }
+
+    int stage = plan->stage_count;
+    char initial_state[3] = {current_state[0], current_state[1], '\0'};
+    char next_state[3] = {0};
+    int time_ms = solution_to_motion_with_final_state(
+        initial_state, formula, plan->stage_motion[stage], next_state);
+    if (time_ms < 0 || plan->stage_motion[stage][0] == '\0') {
+        ESP_LOGE(TAG, "[solve] %s formula-to-motion conversion failed", stage_name);
+        return false;
+    }
+
+    snprintf(plan->stage_name[stage], sizeof(plan->stage_name[stage]), "%s", stage_name);
+    plan->stage_time_ms[stage] = time_ms;
+    plan->total_motion_time_ms += time_ms;
+    current_state[0] = next_state[0];
+    current_state[1] = next_state[1];
+    current_state[2] = '\0';
+    plan->stage_count++;
+
+    ESP_LOGI(TAG, "[solve] plan %s initial=%s final=%s motion_time=%dms",
+             stage_name, initial_state, next_state, time_ms);
+    return true;
+}
+
+static int build_solve_execution_plan(const char facelets[55],
+                                      const char white_green_pos[3])
+{
+    clear_solve_execution_plan();
+    if (cube_facelets_are_solved(facelets)) {
+        ESP_LOGI(TAG, "[solve] cube is already completed; no motions will run");
+        return 1;
+    }
+
+    solve_execution_plan_t *plan = &g_solve_execution_plan;
+    char current_state[3] = "RU";
+    snprintf(plan->solver_name, sizeof(plan->solver_name), "%s",
+             cube_solver_mode_name(cfg.solver_mode));
+
+    if (cfg.solver_mode == CUBE_SOLVER_CFOP) {
+        if (!run_cfop_camera_test_from_facelets(facelets, white_green_pos) ||
+            !g_cfop_camera_result.cfop_solved) {
+            ESP_LOGE(TAG, "[solve] CFOP solver did not produce a complete solution");
+            clear_solve_execution_plan();
+            return -1;
+        }
+
+        if (!add_formula_to_solve_execution_plan("Cross", g_cfop_camera_result.cross_robot,
+                                                 current_state) ||
+            !add_formula_to_solve_execution_plan("F2L", g_cfop_camera_result.f2l_robot,
+                                                 current_state) ||
+            !add_formula_to_solve_execution_plan("OLL", g_cfop_camera_result.oll_robot,
+                                                 current_state) ||
+            !add_formula_to_solve_execution_plan("PLL", g_cfop_camera_result.pll_robot,
+                                                 current_state)) {
+            clear_solve_execution_plan();
+            return -1;
+        }
+
+        for (int i = 0; i + 1 < plan->stage_count; i++) {
+            plan->pause_after_ms[i] = SOLVE_STAGE_PAUSE_MS;
+            plan->total_motion_time_ms += SOLVE_STAGE_PAUSE_MS;
+        }
+    } else {
+        int time_ms = run_solve(facelets, plan->stage_motion[0],
+                                sizeof(plan->stage_motion[0]));
+        if (time_ms < 0 || plan->stage_motion[0][0] == '\0') {
+            ESP_LOGE(TAG, "[solve] MIN2PHASE formula-to-motion conversion failed");
+            clear_solve_execution_plan();
+            return -1;
+        }
+        snprintf(plan->stage_name[0], sizeof(plan->stage_name[0]), "Solve");
+        plan->stage_time_ms[0] = time_ms;
+        plan->total_motion_time_ms = time_ms;
+        plan->stage_count = 1;
+    }
+
+    if (plan->stage_count == 0) {
+        ESP_LOGI(TAG, "[solve] solver returned an empty formula; no motions will run");
+        return 1;
+    }
+
+    plan->active = true;
+    ESP_LOGI(TAG, "[solve] plan ready solver=%s stages=%d estimated=%dms",
+             plan->solver_name, plan->stage_count, plan->total_motion_time_ms);
+    return 0;
+}
+
 static int run_solve_test(const char *testcase)
 {
     FILE *f = fopen(testcase, "r");
@@ -3407,6 +4307,26 @@ static void camera_task(void *arg)
                 char white_green_pos[3];
                 if(color_detect(g_color_data, g_cube_str, white_green_pos) == 0){
                     ESP_LOGI(TAG, "魔方图像识别结果：%s 白中心块：%c 绿中心块：%c", g_cube_str, white_green_pos[0], white_green_pos[1]);
+                    memcpy(g_white_green_pos, white_green_pos, sizeof(g_white_green_pos));
+                    g_motion_sequence[0] = '\0';
+                    g_estimate_time.motion_sequence = 0;
+                    atomic_store(&g_flip_completed, false);
+                    int plan_ret = build_solve_execution_plan(g_cube_str, white_green_pos);
+                    if (plan_ret < 0) {
+                        ESP_LOGE(TAG, "[solve] no execution plan; release cube");
+                        enqueue_motion_cmd(CMD_RELEASE_CUBE);
+                    } else if (plan_ret > 0) {
+                        ESP_LOGI(TAG, "[solve] no execution needed; release cube");
+                        enqueue_motion_cmd(CMD_RELEASE_CUBE);
+                    } else if (cfg.auto_cube_detect == CUBE_DETECT_ONLY_CAPTURE_FACE) {
+                        ESP_LOGI(TAG, "[solve] capture-only mode; discard execution plan");
+                        clear_solve_execution_plan();
+                        enqueue_motion_cmd(CMD_RELEASE_CUBE);
+                    } else {
+                        g_estimate_time.motion_sequence = g_solve_execution_plan.total_motion_time_ms;
+                        enqueue_motion_cmd(CMD_MOTIONS);
+                    }
+#if 0
                     if(strcmp(g_cube_str, SOLVED_CUBE) == 0){
                         // 计算打乱方式
                         g_estimate_time.motion_sequence = run_scramble(g_motion_sequence, cfg.scramble_sequence, white_green_pos);
@@ -3436,6 +4356,7 @@ static void camera_task(void *arg)
                         atomic_store(&g_flip_completed, false);
                         enqueue_motion_cmd(CMD_RELEASE_CUBE);
                     }
+#endif
                 }else{
                     atomic_store(&g_flip_completed, false);
                     enqueue_motion_cmd(CMD_RELEASE_CUBE);
@@ -3515,6 +4436,12 @@ void app_main(void)
     }
     if(load_main_cfg(MAIN_CFG_PATH) != 0){
         config_error = true;
+    }
+    int cfop_self_test_ret = cfop_adapter_self_test();
+    if (cfop_self_test_ret == CFOP_OK) {
+        ESP_LOGI(TAG, "CFOP adapter self-test passed");
+    } else {
+        ESP_LOGE(TAG, "CFOP adapter self-test failed: %d", cfop_self_test_ret);
     }
     // --------------------------- 初始化WIFI热点 ---------------------------
     // Initialize NVS

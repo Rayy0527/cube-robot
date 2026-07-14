@@ -549,12 +549,17 @@ static int simplify_action_string(const char *input, char *output, size_t output
     int action_count = 0;
     const char *p = input;
 
-    while (*p && action_count < MAX_ACTIONS) {
+    while (*p) {
         while (*p == ' ') {
             p++;
         }
         if (!*p) {
             break;
+        }
+
+        if (action_count >= MAX_ACTIONS) {
+            ESP_LOGE(TAG, "formula has more than %d actions", MAX_ACTIONS);
+            return -1;
         }
 
         actions[action_count][0] = *p++;
@@ -672,10 +677,15 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
     int action_count = 0;
     const char* p = action_str;
     
-    while (*p && action_count < MAX_ACTIONS) {
+    while (*p) {
         // 跳过空格
         while (*p == ' ') p++;
         if (!*p) break;
+
+        if (action_count >= MAX_ACTIONS) {
+            ESP_LOGE(TAG, "formula has more than %d actions", MAX_ACTIONS);
+            return -1;
+        }
         
         // 获取动作面
         char face = *p++;
@@ -781,7 +791,12 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
     // flip_sequences[flip_index].sequence最长28
     // 14+28+1=43，此处取64
     int8_t current_state = best_state;
-    char step_seqs[MAX_ACTIONS][64] = {0};
+    char (*step_seqs)[64] = calloc(MAX_ACTIONS, sizeof(*step_seqs));
+    if (step_seqs == NULL) {
+        ESP_LOGE(TAG, "failed to allocate motion step buffer");
+        free(dp);
+        return -1;
+    }
     int step_count = 0;
     
     for (int step = action_count; step >= 1; step--) {
@@ -816,6 +831,7 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
     
     *final_state = best_state;
     //ESP_LOGI(TAG, "最优状态: %d, 总时间: %d", best_state, min_time);
+    free(step_seqs);
     free(dp);
     return min_time;
 }
@@ -839,7 +855,10 @@ static int adjust_final_position(int8_t final_state, char* output_sequence) {
 }
 
 // 解决方案入口
-int solution_to_motion(const char* initial_state, const char* action_str, char* output_sequence) 
+int solution_to_motion_with_final_state(const char *initial_state,
+                                        const char *action_str,
+                                        char *output_sequence,
+                                        char final_state_out[3])
 {
     if(!time_data_init){
         ESP_LOGE(TAG, "需要先执行init_time_table");
@@ -847,7 +866,7 @@ int solution_to_motion(const char* initial_state, const char* action_str, char* 
     int time = 0, adj_time = 0;
     int8_t final_state = 0;
     int8_t initial_state_int = encode_state(initial_state, false, false);
-    char simplified_action_str[128] = {0};
+    char simplified_action_str[MAX_ACTIONS * 4 + 1] = {0};
     if (simplify_action_string(action_str, simplified_action_str,
                                sizeof(simplified_action_str)) < 0) {
         ESP_LOGE(TAG, "formula simplification failed");
@@ -863,5 +882,16 @@ int solution_to_motion(const char* initial_state, const char* action_str, char* 
     // 调整位置
     adj_time = adjust_final_position(final_state, output_sequence);
     apply_dsf_motion_rewrites(output_sequence);
+    if (final_state_out != NULL) {
+        bool l_arm = false;
+        bool r_arm = false;
+        decode_state(final_state, final_state_out, &l_arm, &r_arm);
+    }
     return time + adj_time;
+}
+
+int solution_to_motion(const char* initial_state, const char* action_str, char* output_sequence)
+{
+    return solution_to_motion_with_final_state(initial_state, action_str,
+                                               output_sequence, NULL);
 }

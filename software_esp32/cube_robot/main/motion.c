@@ -68,6 +68,7 @@ static const char *TAG = "motion";
 #define GRIPPER_DEBUG_CLAMP_EXTRA_MM 2.0f
 #define MOTION_CFG_RUNTIME_PATH "/spiffs/motion.cfg"
 #define MOTION_CFG_TMP_PATH "/spiffs/motion.cfg.tmp"
+#define MAX_TRANSLATED_MOTION_COMMANDS 512
 
 static const float EMM42_ENCODER_PER_CMD_PULSE = 20.48f;
 #define EMM42_ENCODER_PER_REV 65536
@@ -5899,7 +5900,9 @@ L2 L+N R*F L0
 R2 R+N R0 
 R2 R+N L*F R0
 */
-static int translate_motions_str(const char *actions, motion_cmd cmd_list[128], int *estimate_time_cost, int *cmd_count){
+static int translate_motions_str(const char *actions,
+                                 motion_cmd cmd_list[MAX_TRANSLATED_MOTION_COMMANDS],
+                                 int *estimate_time_cost, int *cmd_count){
     *estimate_time_cost = 0;
     *cmd_count = 0;
     // 定义动作映射表（按token数量从多到少排序）
@@ -5950,7 +5953,7 @@ static int translate_motions_str(const char *actions, motion_cmd cmd_list[128], 
 
     // 直接处理输入字符串（避免内存复制）
     const char *p = actions;
-    while (*p != '\0' && *cmd_count < 127) {
+    while (*p != '\0' && *cmd_count < MAX_TRANSLATED_MOTION_COMMANDS) {
         // 跳过空格
         while (*p == ' ' || *p == '\t' || *p == '\n') p++;
         if (*p == '\0') break;
@@ -6030,11 +6033,15 @@ static int translate_motions_str(const char *actions, motion_cmd cmd_list[128], 
             return -1;
         }
     }
+    if (*p != '\0') {
+        ESP_LOGE(TAG, "motion command count exceeds %d", MAX_TRANSLATED_MOTION_COMMANDS);
+        return -1;
+    }
     return 0;
 }
 int get_time_motions_str(const char *actions){
     int cmd_count, estimate_time_cost;
-    motion_cmd cmd_list[128];
+    motion_cmd cmd_list[MAX_TRANSLATED_MOTION_COMMANDS];
     if(translate_motions_str(actions, cmd_list, &estimate_time_cost, &cmd_count) != 0){
         return -1;
     }else{
@@ -6051,7 +6058,7 @@ int motion_run_direct_sequence(const char *actions)
         ESP_LOGE(TAG, "need cmd_zero before direct motions");
         return -1;
     }
-    motion_cmd cmd_list[128];
+    motion_cmd cmd_list[MAX_TRANSLATED_MOTION_COMMANDS];
     int cmd_count = 0;
     int estimate_time_cost = 0;
     if (translate_motions_str(actions, cmd_list, &estimate_time_cost, &cmd_count) != 0) {
@@ -6091,7 +6098,7 @@ int motions(const char *actions)
         ESP_LOGE(TAG, "need cmd_zero before motions");
         return -1;
     }
-    motion_cmd cmd_list[128];
+    motion_cmd cmd_list[MAX_TRANSLATED_MOTION_COMMANDS];
     int cmd_count = 0;
     int estimate_time_cost = 0;
     if (translate_motions_str(actions, cmd_list, &estimate_time_cost, &cmd_count) != 0) {
@@ -6157,7 +6164,7 @@ int motions(const char *actions)
         ESP_LOGE(TAG, "需要先调用cmd_zero");
         return -1;
     }
-    motion_cmd cmd_list[128];
+    motion_cmd cmd_list[MAX_TRANSLATED_MOTION_COMMANDS];
     int cmd_count, estimate_time_cost;
     int time_in_second = 1;
     if(translate_motions_str(actions, cmd_list, &estimate_time_cost, &cmd_count) != 0){

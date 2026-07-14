@@ -1,5 +1,11 @@
-idf_component_register(SRCS "scurve.c" "compress.c" "table.c" "solve.c" "scramble.c" "optimizer.c" "motion.c" "color_detect.c" "main.c"
-                    INCLUDE_DIRS ".")
+idf_component_register(SRCS "scurve.c" "compress.c" "table.c" "solve.c" "scramble.c" "optimizer.c" "motion.c" "color_detect.c" "cfop_adapter.c" "cfop_solver_core.c"
+        "third_party/d4m4s74-cube-solver/src/utils.c"
+        "third_party/d4m4s74-cube-solver/src/cube.c"
+        "third_party/d4m4s74-cube-solver/src/cross.c"
+        "third_party/d4m4s74-cube-solver/src/f2l.c"
+        "third_party/d4m4s74-cube-solver/src/lastlayer.c"
+                    "main.c"
+    INCLUDE_DIRS "." "third_party/d4m4s74-cube-solver/src")
 
 set(WEB_INDEX_HTML "${CMAKE_CURRENT_LIST_DIR}/../web/index.html")
 set(WEB_INDEX_GZ "${CMAKE_CURRENT_LIST_DIR}/../data/index.html.gz")

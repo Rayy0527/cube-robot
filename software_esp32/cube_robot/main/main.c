@@ -18,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "driver/gpio.h"
 #include "spi_flash_mmap.h"
 #include "esp_http_server.h"
@@ -54,11 +55,18 @@ typedef enum {
     CMD_GRIPPER_HOME,
     CMD_GRIPPER_RELEASE,
     CMD_GRIPPER_PREPARE,
+    CMD_GRIPPER_SAFE_PREPARE,
     CMD_GRIPPER_CLAMP,
     CMD_GRIPPER_CYCLE,
     CMD_GRIPPER_SET_PARAM,
     CMD_GRIPPER_STOP,
-    CMD_GRIPPER_SPIN
+    CMD_SYSTEM_RESET,
+    CMD_GRIPPER_SPIN,
+    CMD_TUTORIAL_START,
+    CMD_TUTORIAL_PLAN_READY,
+    CMD_TUTORIAL_NEXT_STAGE,
+    CMD_TUTORIAL_RETRY_PREPARE,
+    CMD_TUTORIAL_ABORT
 } motion_cmd_t;
 
 typedef struct {
@@ -137,7 +145,9 @@ static QueueHandle_t jpeg_queue = NULL; // 预览图像队列
 
 static const char *TAG = "main";
 
-static main_cfg cfg;
+static main_cfg cfg = {
+    .solver_mode = CUBE_SOLVER_MIN2PHASE,
+};
 static cfop_solver_result_t g_cfop_camera_result;
 static httpd_handle_t camera_httpd = NULL;  // 主服务器
 static httpd_handle_t stream_httpd = NULL;  // 流服务器
@@ -147,6 +157,7 @@ static atomic_bool g_motor_enable = ATOMIC_VAR_INIT(false);// 点击开启标志
 static atomic_bool g_motor_error = ATOMIC_VAR_INIT(false);// 电机错误标志位
 static atomic_bool g_restore = ATOMIC_VAR_INIT(false); // 手动触发魔方还原
 static atomic_bool g_capture_reset = ATOMIC_VAR_INIT(false);
+static atomic_bool g_system_reset_requested = ATOMIC_VAR_INIT(false);
 static atomic_bool g_cube_clamped = ATOMIC_VAR_INIT(false);
 static atomic_bool g_auto_start_ready = ATOMIC_VAR_INIT(false);
 static atomic_int g_camera_state = ATOMIC_VAR_INIT(0);
@@ -166,13 +177,50 @@ typedef struct {
     int stage_count;
     int total_motion_time_ms;
     char solver_name[16];
-    char stage_name[SOLVE_EXECUTION_MAX_STAGES][8];
+    char stage_name[SOLVE_EXECUTION_MAX_STAGES][16];
     int stage_time_ms[SOLVE_EXECUTION_MAX_STAGES];
     int pause_after_ms[SOLVE_EXECUTION_MAX_STAGES];
     char stage_motion[SOLVE_EXECUTION_MAX_STAGES][MOTION_SEQUENCE_LEN];
 } solve_execution_plan_t;
 
 static solve_execution_plan_t g_solve_execution_plan;
+
+typedef enum {
+    TUTORIAL_IDLE = 0,
+    TUTORIAL_SCANNING,
+    TUTORIAL_PLAN_READY,
+    TUTORIAL_STAGE_RUNNING,
+    TUTORIAL_STAGE_COMPLETE,
+    TUTORIAL_FINISHED,
+    TUTORIAL_ERROR,
+    TUTORIAL_ABORTED,
+} tutorial_state_t;
+
+typedef struct {
+    uint32_t session_id;
+    tutorial_state_t state;
+    int current_stage;
+    int completed_stages;
+    int pending_prepare_stage;
+    int equivalent_scramble_moves;
+    bool equivalent_scramble_verified;
+    bool stage_verified[SOLVE_EXECUTION_MAX_STAGES];
+    int actual_time_ms[SOLVE_EXECUTION_MAX_STAGES];
+    char input_facelets[CFOP_FACELETS_LEN + 1];
+    char target_facelets[CFOP_FACELETS_LEN + 1];
+    char before_facelets[SOLVE_EXECUTION_MAX_STAGES][CFOP_FACELETS_LEN + 1];
+    char after_facelets[SOLVE_EXECUTION_MAX_STAGES][CFOP_FACELETS_LEN + 1];
+    char equivalent_scramble[SCRAMBLE_SEQUENCE_LEN];
+    char white_green_pos[3];
+    char error[96];
+} tutorial_session_t;
+
+static tutorial_session_t g_tutorial_session = {
+    .state = TUTORIAL_IDLE,
+    .pending_prepare_stage = -1,
+};
+static SemaphoreHandle_t g_tutorial_mutex = NULL;
+static atomic_bool g_tutorial_requested = ATOMIC_VAR_INIT(false);
 
 // 估算图像采集翻面时间
 static int update_camera_flip_time(void){
@@ -204,6 +252,9 @@ static inline int min_int(int a, int b) { return (a < b) ? a : b; }
 static inline int max_int(int a, int b) { return (a > b) ? a : b; }
 
 static bool queue_shell_motion_sequence(const char *sequence, motion_cmd_t type);
+static void clear_solve_execution_plan(void);
+static int run_scramble(char *sequence, const char *fixed_scramble,
+                        const char white_green_pos[3]);
 
 static bool enqueue_motion_cmd_msg(const motion_cmd_msg_t *msg)
 {
@@ -622,6 +673,387 @@ static void log_cfop_camera_stage_verify(const char start_facelets[55],
              (ret == CFOP_OK && cfop_log_solved_ok(next, target)) ? "true" : "false");
 }
 
+static const char *tutorial_state_name(tutorial_state_t state)
+{
+    switch (state) {
+        case TUTORIAL_IDLE: return "idle";
+        case TUTORIAL_SCANNING: return "scanning";
+        case TUTORIAL_PLAN_READY: return "plan_ready";
+        case TUTORIAL_STAGE_RUNNING: return "stage_running";
+        case TUTORIAL_STAGE_COMPLETE: return "stage_complete";
+        case TUTORIAL_FINISHED: return "finished";
+        case TUTORIAL_ERROR: return "error";
+        case TUTORIAL_ABORTED: return "aborted";
+        default: return "unknown";
+    }
+}
+
+static const char *tutorial_stage_raw_formula(int stage)
+{
+    static const char *const formulas[SOLVE_EXECUTION_MAX_STAGES] = {
+        g_cfop_camera_result.cross,
+        g_cfop_camera_result.f2l,
+        g_cfop_camera_result.oll,
+        g_cfop_camera_result.pll,
+    };
+    return stage >= 0 && stage < SOLVE_EXECUTION_MAX_STAGES ? formulas[stage] : "";
+}
+
+static const char *tutorial_stage_robot_formula(int stage)
+{
+    static const char *const formulas[SOLVE_EXECUTION_MAX_STAGES] = {
+        g_cfop_camera_result.cross_robot,
+        g_cfop_camera_result.f2l_robot,
+        g_cfop_camera_result.oll_robot,
+        g_cfop_camera_result.pll_robot,
+    };
+    return stage >= 0 && stage < SOLVE_EXECUTION_MAX_STAGES ? formulas[stage] : "";
+}
+
+static bool tutorial_lock(TickType_t timeout)
+{
+    return g_tutorial_mutex != NULL && xSemaphoreTake(g_tutorial_mutex, timeout) == pdTRUE;
+}
+
+static void tutorial_unlock(void)
+{
+    xSemaphoreGive(g_tutorial_mutex);
+}
+
+static void reset_tutorial_runtime_state(void)
+{
+    if (!tutorial_lock(pdMS_TO_TICKS(500))) {
+        ESP_LOGE(TAG, "[reset] failed to lock tutorial session");
+        return;
+    }
+    uint32_t next_session_id = g_tutorial_session.session_id + 1;
+    memset(&g_tutorial_session, 0, sizeof(g_tutorial_session));
+    g_tutorial_session.session_id = next_session_id;
+    g_tutorial_session.state = TUTORIAL_IDLE;
+    g_tutorial_session.pending_prepare_stage = -1;
+    tutorial_unlock();
+}
+
+static void reset_robot_runtime_state(void)
+{
+    if (motion_cmd_queue != NULL) {
+        xQueueReset(motion_cmd_queue);
+    }
+    clear_solve_execution_plan();
+    memset(&g_cfop_camera_result, 0, sizeof(g_cfop_camera_result));
+    g_motion_sequence[0] = '\0';
+    g_white_green_pos[0] = '\0';
+    g_white_green_pos[1] = '\0';
+    g_estimate_time.motion_sequence = 0;
+    reset_tutorial_runtime_state();
+
+    atomic_store(&g_restore, false);
+    atomic_store(&g_tutorial_requested, false);
+    atomic_store(&g_cube_clamped, false);
+    atomic_store(&g_motor_enable, false);
+    atomic_store(&g_motor_error, false);
+    atomic_store(&g_flip_completed, true);
+    atomic_store(&g_time_cost_us, 0);
+    gripper_clear_stop_request();
+    ESP_LOGW(TAG, "[reset] all runtime state cleared; motors remain at held positions");
+}
+
+static bool request_system_reset(void)
+{
+    ESP_LOGW(TAG, "[reset] global stop requested");
+    atomic_store(&g_system_reset_requested, true);
+    atomic_store(&g_capture_reset, true);
+    atomic_store(&g_restore, false);
+    atomic_store(&g_tutorial_requested, false);
+    gripper_request_stop();
+    motion_stop_current_monitor();
+
+    if (motion_cmd_queue == NULL) {
+        ESP_LOGE(TAG, "[reset] motion queue is unavailable");
+        return false;
+    }
+    xQueueReset(motion_cmd_queue);
+    if (!enqueue_motion_cmd(CMD_SYSTEM_RESET)) {
+        ESP_LOGE(TAG, "[reset] failed to enqueue runtime reset");
+        return false;
+    }
+    return true;
+}
+
+static bool tutorial_conjugate_formula_z2(const char *input,
+                                          char output[SCRAMBLE_SEQUENCE_LEN])
+{
+    static const char face_map[26] = {
+        ['B' - 'A'] = 'B',
+        ['D' - 'A'] = 'U',
+        ['F' - 'A'] = 'F',
+        ['L' - 'A'] = 'R',
+        ['R' - 'A'] = 'L',
+        ['U' - 'A'] = 'D',
+    };
+    if (input == NULL || output == NULL) {
+        return false;
+    }
+
+    size_t out = 0;
+    for (const char *p = input; *p != '\0'; p++) {
+        char value = *p;
+        if (value >= 'A' && value <= 'Z' && face_map[value - 'A'] != '\0') {
+            value = face_map[value - 'A'];
+        }
+        if (out + 1 >= SCRAMBLE_SEQUENCE_LEN) {
+            output[0] = '\0';
+            return false;
+        }
+        output[out++] = value;
+    }
+    output[out] = '\0';
+    return true;
+}
+
+static bool tutorial_build_equivalent_scramble(const char normalized_facelets[55],
+                                                char equivalent[SCRAMBLE_SEQUENCE_LEN],
+                                                int *move_count)
+{
+    if (normalized_facelets == NULL || equivalent == NULL || move_count == NULL) {
+        return false;
+    }
+
+    equivalent[0] = '\0';
+    *move_count = 0;
+    if (cfop_validate_facelets(normalized_facelets) != CFOP_OK) {
+        ESP_LOGE(TAG, "[tutorial] equivalent scramble rejected: invalid normalized facelets");
+        return false;
+    }
+
+    char solution[SCRAMBLE_SEQUENCE_LEN] = {0};
+    Search *search = calloc(1, sizeof(Search));
+    if (search == NULL) {
+        ESP_LOGE(TAG, "[tutorial] equivalent scramble failed: out of memory");
+        return false;
+    }
+    int solution_length = SearchSolution(search, solution, normalized_facelets,
+                                         22, 10000, 20);
+    free(search);
+    if (solution_length < 0) {
+        ESP_LOGE(TAG, "[tutorial] equivalent scramble search failed: %d", solution_length);
+        return false;
+    }
+
+    char white_down_formula[SCRAMBLE_SEQUENCE_LEN] = {0};
+    if (solution_length > 0) {
+        int reversed_moves = reverse_solution(solution, white_down_formula);
+        if (reversed_moves < 0) {
+            ESP_LOGE(TAG, "[tutorial] equivalent scramble inversion failed");
+            return false;
+        }
+        *move_count = reversed_moves;
+    }
+
+    char actual[CFOP_FACELETS_LEN + 1];
+    int apply_ret = cfop_apply_robot_formula(CFOP_SOLVED_FACELETS,
+                                              white_down_formula, actual);
+    if (apply_ret != CFOP_OK || strcmp(actual, normalized_facelets) != 0) {
+        ESP_LOGE(TAG,
+                 "[tutorial] equivalent scramble verification failed apply=%s(%d)",
+                 cfop_status_name(apply_ret), apply_ret);
+        *move_count = 0;
+        return false;
+    }
+
+    // The CFOP state is white-down/green-front. Expose one replay formula in
+    // the console's white-up/green-front frame by conjugating with z2.
+    if (!tutorial_conjugate_formula_z2(white_down_formula, equivalent)) {
+        ESP_LOGE(TAG, "[tutorial] white-up scramble conversion failed");
+        *move_count = 0;
+        return false;
+    }
+
+    // z2 is self-inverse. Convert the displayed formula back and verify it
+    // reaches the recognized normalized state before exposing it to the UI.
+    char round_trip[SCRAMBLE_SEQUENCE_LEN] = {0};
+    if (!tutorial_conjugate_formula_z2(equivalent, round_trip)) {
+        equivalent[0] = '\0';
+        *move_count = 0;
+        return false;
+    }
+    apply_ret = cfop_apply_robot_formula(CFOP_SOLVED_FACELETS, round_trip, actual);
+    if (apply_ret != CFOP_OK || strcmp(actual, normalized_facelets) != 0) {
+        ESP_LOGE(TAG,
+                 "[tutorial] white-up scramble round-trip failed apply=%s(%d)",
+                 cfop_status_name(apply_ret), apply_ret);
+        equivalent[0] = '\0';
+        *move_count = 0;
+        return false;
+    }
+
+    ESP_LOGI(TAG,
+             "[tutorial] equivalent_scramble=%s frame=white_up_green_front moves=%d verified=true",
+             equivalent[0] != '\0' ? equivalent : "already_solved", *move_count);
+    return true;
+}
+
+static void tutorial_set_error(const char *message, int pending_prepare_stage)
+{
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        ESP_LOGE(TAG, "[tutorial] failed to lock session while reporting error");
+        return;
+    }
+    g_tutorial_session.state = TUTORIAL_ERROR;
+    g_tutorial_session.pending_prepare_stage = pending_prepare_stage;
+    snprintf(g_tutorial_session.error, sizeof(g_tutorial_session.error), "%s",
+             message != NULL ? message : "unknown_error");
+    tutorial_unlock();
+    ESP_LOGE(TAG, "[tutorial] error=%s pending_prepare_stage=%d",
+             message != NULL ? message : "unknown_error", pending_prepare_stage);
+}
+
+static bool tutorial_begin_scanning(void)
+{
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        return false;
+    }
+    uint32_t next_session_id = g_tutorial_session.session_id + 1;
+    memset(&g_tutorial_session, 0, sizeof(g_tutorial_session));
+    g_tutorial_session.session_id = next_session_id;
+    g_tutorial_session.state = TUTORIAL_SCANNING;
+    g_tutorial_session.pending_prepare_stage = -1;
+    tutorial_unlock();
+    return true;
+}
+
+static bool tutorial_prepare_plan(const char start_facelets[55],
+                                  const char white_green_pos[3])
+{
+    if (start_facelets == NULL || white_green_pos == NULL) {
+        return false;
+    }
+
+    char equivalent_scramble[SCRAMBLE_SEQUENCE_LEN] = {0};
+    int equivalent_scramble_moves = 0;
+    bool equivalent_scramble_verified = tutorial_build_equivalent_scramble(
+        g_cfop_camera_result.normalized_facelets,
+        equivalent_scramble,
+        &equivalent_scramble_moves);
+
+    char normalized_start[CFOP_FACELETS_LEN + 1] = {0};
+    if (cfop_solver_normalize_camera_facelets(start_facelets, white_green_pos,
+                                              normalized_start) != CFOP_SOLVER_OK) {
+        ESP_LOGE(TAG, "[tutorial] failed to normalize initial comparison state");
+        return false;
+    }
+
+    if (!tutorial_lock(pdMS_TO_TICKS(500))) {
+        return false;
+    }
+
+    tutorial_session_t *session = &g_tutorial_session;
+    memcpy(session->input_facelets, normalized_start, CFOP_FACELETS_LEN + 1);
+    memcpy(session->white_green_pos, white_green_pos, sizeof(session->white_green_pos));
+    memcpy(session->target_facelets, CFOP_SOLVED_FACELETS, CFOP_FACELETS_LEN + 1);
+    session->current_stage = 0;
+    session->completed_stages = 0;
+    session->pending_prepare_stage = -1;
+    session->equivalent_scramble_moves = equivalent_scramble_moves;
+    session->equivalent_scramble_verified = equivalent_scramble_verified;
+    snprintf(session->equivalent_scramble, sizeof(session->equivalent_scramble),
+             "%s", equivalent_scramble);
+    session->error[0] = '\0';
+
+    char target_robot[CFOP_FACELETS_LEN + 1];
+    char current[CFOP_FACELETS_LEN + 1];
+    char next[CFOP_FACELETS_LEN + 1];
+    cfop_log_make_center_solved_facelets(start_facelets, target_robot);
+    memcpy(current, start_facelets, sizeof(current));
+    char bottom_face = white_green_pos[0];
+    char top_face = cfop_log_opposite_face(bottom_face);
+    bool all_verified = true;
+
+    for (int stage = 0; stage < SOLVE_EXECUTION_MAX_STAGES; stage++) {
+        if (cfop_solver_normalize_camera_facelets(
+                current, white_green_pos,
+                session->before_facelets[stage]) != CFOP_SOLVER_OK) {
+            ESP_LOGE(TAG, "[tutorial] failed to normalize %s before-state",
+                     g_solve_execution_plan.stage_name[stage]);
+            all_verified = false;
+            break;
+        }
+        int ret = cfop_log_apply_stage(g_solve_execution_plan.stage_name[stage],
+                                       tutorial_stage_robot_formula(stage), current, next);
+        bool verified = false;
+        if (ret == CFOP_OK) {
+            if (stage == 0) {
+                verified = cfop_log_cross_ok(next, target_robot, bottom_face);
+            } else if (stage == 1) {
+                verified = cfop_log_f2l_ok(next, target_robot, top_face);
+            } else if (stage == 2) {
+                verified = cfop_log_oll_ok(next, top_face);
+            } else {
+                verified = cfop_log_solved_ok(next, target_robot);
+            }
+        }
+        session->stage_verified[stage] = verified;
+        all_verified = all_verified && verified;
+        if (cfop_solver_normalize_camera_facelets(
+                next, white_green_pos,
+                session->after_facelets[stage]) != CFOP_SOLVER_OK) {
+            ESP_LOGE(TAG, "[tutorial] failed to normalize %s after-state",
+                     g_solve_execution_plan.stage_name[stage]);
+            all_verified = false;
+            break;
+        }
+        memcpy(current, next, sizeof(current));
+    }
+
+    tutorial_unlock();
+    if (!all_verified) {
+        ESP_LOGE(TAG, "[tutorial] software verification rejected the CFOP plan");
+    }
+    return all_verified;
+}
+
+static bool safe_clamp_then_prepare(const char *reason, bool allow_empty_clamp)
+{
+    ESP_LOGI(TAG, "[gripper-safe] %s: gc before gp",
+             reason != NULL ? reason : "prepare");
+    int clamp_ret = two_finger_clamp();
+    if (clamp_ret != 0) {
+        const gripper_status_t *status = gripper_get_status();
+        bool empty_clamp = status != NULL &&
+                           status->result == GRIPPER_RESULT_FAIL_EMPTY_CLAMP;
+        if (!allow_empty_clamp || !empty_clamp) {
+            ESP_LOGE(TAG, "[gripper-safe] %s: gc failed; gp blocked",
+                     reason != NULL ? reason : "prepare");
+            return false;
+        }
+        ESP_LOGW(TAG, "[gripper-safe] %s: empty gc accepted before placement gp",
+                 reason != NULL ? reason : "prepare");
+    }
+    atomic_store(&g_cube_clamped, true);
+    if (two_finger_prepare() != 0) {
+        ESP_LOGE(TAG, "[gripper-safe] %s: gp failed",
+                 reason != NULL ? reason : "prepare");
+        return false;
+    }
+    atomic_store(&g_cube_clamped, false);
+    atomic_store(&g_motor_enable, false);
+    return true;
+}
+
+static bool prepare_for_cube_placement(const char *reason)
+{
+    ESP_LOGI(TAG, "[gripper-place] %s: gp without gc",
+             reason != NULL ? reason : "placement");
+    if (two_finger_prepare() != 0) {
+        ESP_LOGE(TAG, "[gripper-place] %s: gp failed",
+                 reason != NULL ? reason : "placement");
+        return false;
+    }
+    atomic_store(&g_cube_clamped, false);
+    atomic_store(&g_motor_enable, false);
+    return true;
+}
+
 static bool print_cfop_check(const char *formula)
 {
     cfop_formula_check_t check;
@@ -761,6 +1193,21 @@ static bool run_coupled_motion_sequence_from_shell(void)
     return true;
 }
 
+static bool wait_without_reset(int delay_ms)
+{
+    int remaining_ms = delay_ms;
+    while (remaining_ms > 0) {
+        if (atomic_load(&g_system_reset_requested) || gripper_stop_requested()) {
+            ESP_LOGW(TAG, "[reset] interrupted pending delay");
+            return false;
+        }
+        int slice_ms = min_int(remaining_ms, 20);
+        vTaskDelay(pdMS_TO_TICKS(slice_ms));
+        remaining_ms -= slice_ms;
+    }
+    return true;
+}
+
 static bool run_solve_execution_plan(void)
 {
     solve_execution_plan_t *plan = &g_solve_execution_plan;
@@ -779,6 +1226,10 @@ static bool run_solve_execution_plan(void)
     }
 
     for (int i = 0; i < plan->stage_count; i++) {
+        if (atomic_load(&g_system_reset_requested) || gripper_stop_requested()) {
+            ESP_LOGW(TAG, "[solve] execution interrupted before %s", plan->stage_name[i]);
+            return false;
+        }
         if (i > 0) {
             ESP_LOGI(TAG, "[solve] clamp both sides before %s", plan->stage_name[i]);
             if (two_finger_clamp() != 0) {
@@ -789,23 +1240,25 @@ static bool run_solve_execution_plan(void)
         ESP_LOGI(TAG, "[solve] %s start (%d/%d): %s",
                  plan->stage_name[i], i + 1, plan->stage_count,
                  plan->stage_motion[i]);
-        if (motions(plan->stage_motion[i]) != 0) {
+        if (plan->stage_motion[i][0] == '\0') {
+            ESP_LOGI(TAG, "[solve] %s already complete; no motion", plan->stage_name[i]);
+        } else if (motions(plan->stage_motion[i]) != 0) {
             ESP_LOGE(TAG, "[solve] %s failed", plan->stage_name[i]);
             return false;
         }
         ESP_LOGI(TAG, "[solve] %s complete", plan->stage_name[i]);
 
         if (plan->pause_after_ms[i] > 0) {
-            ESP_LOGI(TAG, "[solve] prepare cube before pause after %s",
-                     plan->stage_name[i]);
-            if (two_finger_prepare() != 0) {
-                ESP_LOGE(TAG, "[solve] prepare failed before pause after %s",
-                         plan->stage_name[i]);
+            char reason[48];
+            snprintf(reason, sizeof(reason), "pause after %s", plan->stage_name[i]);
+            if (!safe_clamp_then_prepare(reason, false)) {
                 return false;
             }
             ESP_LOGI(TAG, "[solve] pause %dms after %s",
                      plan->pause_after_ms[i], plan->stage_name[i]);
-            vTaskDelay(pdMS_TO_TICKS(plan->pause_after_ms[i]));
+            if (!wait_without_reset(plan->pause_after_ms[i])) {
+                return false;
+            }
         }
     }
 
@@ -813,15 +1266,176 @@ static bool run_solve_execution_plan(void)
     return true;
 }
 
-static void finish_motion_sequence_for_cube_removal(void)
+static bool finish_motion_sequence_for_cube_removal(void)
 {
-    ESP_LOGI(TAG, "motion sequence finished: gc then gp for cube removal");
-    if (two_finger_clamp() != 0) {
-        ESP_LOGW(TAG, "post-motion gc failed, still running gp for cube removal");
+    return safe_clamp_then_prepare("cube removal", false);
+}
+
+static void tutorial_finish_prepared_stage(int stage)
+{
+    bool finished = stage + 1 >= SOLVE_EXECUTION_MAX_STAGES;
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        tutorial_set_error("session_lock_failed", -1);
+        return;
     }
-    two_finger_prepare();
-    atomic_store(&g_cube_clamped, false);
-    atomic_store(&g_motor_enable, false);
+    g_tutorial_session.completed_stages = stage + 1;
+    g_tutorial_session.current_stage = stage + 1;
+    g_tutorial_session.pending_prepare_stage = -1;
+    g_tutorial_session.error[0] = '\0';
+    g_tutorial_session.state = finished ? TUTORIAL_FINISHED : TUTORIAL_STAGE_COMPLETE;
+    tutorial_unlock();
+
+    if (finished) {
+        g_solve_execution_plan.active = false;
+        atomic_store(&g_tutorial_requested, false);
+        atomic_store(&g_flip_completed, true);
+        ESP_LOGI(TAG, "[tutorial] all CFOP stages complete");
+    }
+}
+
+static bool tutorial_start_capture(void)
+{
+    int camera_state = atomic_load(&g_camera_state);
+    if (camera_state > STATE_STABILIZING) {
+        tutorial_set_error("camera_busy", -1);
+        return false;
+    }
+
+    enable_all();
+    atomic_store(&g_motor_enable, true);
+    ESP_LOGI(TAG, "[tutorial] clamp cube before camera capture");
+    if (two_finger_clamp() != 0) {
+        tutorial_set_error("initial_clamp_failed", -1);
+        return false;
+    }
+    atomic_store(&g_cube_clamped, true);
+    if (!tutorial_begin_scanning()) {
+        tutorial_set_error("session_init_failed", -1);
+        return false;
+    }
+    clear_solve_execution_plan();
+    atomic_store(&g_motor_error, false);
+    atomic_store(&g_flip_completed, false);
+    atomic_store(&g_tutorial_requested, true);
+    atomic_store(&g_restore, true);
+    ESP_LOGI(TAG, "[tutorial] cube clamped; camera capture requested");
+    return true;
+}
+
+static bool tutorial_enter_plan_ready(void)
+{
+    if (!safe_clamp_then_prepare("tutorial plan ready", false)) {
+        tutorial_set_error("plan_ready_prepare_failed", -1);
+        return false;
+    }
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        tutorial_set_error("session_lock_failed", -1);
+        return false;
+    }
+    g_tutorial_session.state = TUTORIAL_PLAN_READY;
+    g_tutorial_session.error[0] = '\0';
+    tutorial_unlock();
+    ESP_LOGI(TAG, "[tutorial] plan ready; waiting for first stage");
+    return true;
+}
+
+static bool tutorial_execute_next_stage(void)
+{
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        return false;
+    }
+    tutorial_state_t state = g_tutorial_session.state;
+    int stage = g_tutorial_session.current_stage;
+    if ((state != TUTORIAL_PLAN_READY && state != TUTORIAL_STAGE_COMPLETE) ||
+        stage < 0 || stage >= SOLVE_EXECUTION_MAX_STAGES) {
+        tutorial_unlock();
+        ESP_LOGW(TAG, "[tutorial] next ignored state=%s stage=%d",
+                 tutorial_state_name(state), stage);
+        return false;
+    }
+    g_tutorial_session.state = TUTORIAL_STAGE_RUNNING;
+    g_tutorial_session.error[0] = '\0';
+    tutorial_unlock();
+
+    const char *stage_name = g_solve_execution_plan.stage_name[stage];
+    const char *stage_motion = g_solve_execution_plan.stage_motion[stage];
+    ESP_LOGI(TAG, "[tutorial] %s start (%d/4): %s",
+             stage_name, stage + 1, stage_motion);
+
+    int64_t started_us = esp_timer_get_time();
+    if (stage_motion[0] != '\0') {
+        enable_all();
+        atomic_store(&g_motor_enable, true);
+        if (two_finger_clamp() != 0) {
+            tutorial_set_error("stage_clamp_failed", -1);
+            return false;
+        }
+        atomic_store(&g_cube_clamped, true);
+        if (motions(stage_motion) != 0) {
+            tutorial_set_error("stage_motion_failed", -1);
+            atomic_store(&g_motor_error, true);
+            return false;
+        }
+    } else {
+        ESP_LOGI(TAG, "[tutorial] %s already complete; no motion", stage_name);
+    }
+    int actual_ms = (int)((esp_timer_get_time() - started_us) / 1000);
+
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        tutorial_set_error("session_lock_failed", -1);
+        return false;
+    }
+    g_tutorial_session.actual_time_ms[stage] = actual_ms;
+    g_tutorial_session.pending_prepare_stage = stage_motion[0] != '\0' ? stage : -1;
+    tutorial_unlock();
+
+    if (stage_motion[0] != '\0' &&
+        !safe_clamp_then_prepare(stage_name, false)) {
+        tutorial_set_error("stage_prepare_failed", stage);
+        return false;
+    }
+
+    tutorial_finish_prepared_stage(stage);
+    ESP_LOGI(TAG, "[tutorial] %s complete actual=%dms", stage_name, actual_ms);
+    return true;
+}
+
+static bool tutorial_retry_prepare(void)
+{
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        return false;
+    }
+    int stage = g_tutorial_session.pending_prepare_stage;
+    bool retry_allowed = g_tutorial_session.state == TUTORIAL_ERROR &&
+                         stage >= 0 && stage < SOLVE_EXECUTION_MAX_STAGES;
+    tutorial_unlock();
+    if (!retry_allowed) {
+        ESP_LOGW(TAG, "[tutorial] prepare retry ignored");
+        return false;
+    }
+    if (!safe_clamp_then_prepare("tutorial prepare retry", false)) {
+        tutorial_set_error("stage_prepare_retry_failed", stage);
+        return false;
+    }
+    tutorial_finish_prepared_stage(stage);
+    return true;
+}
+
+static bool tutorial_abort(void)
+{
+    bool prepared = safe_clamp_then_prepare("tutorial abort", false);
+    if (!tutorial_lock(pdMS_TO_TICKS(200))) {
+        return false;
+    }
+    g_tutorial_session.state = prepared ? TUTORIAL_ABORTED : TUTORIAL_ERROR;
+    g_tutorial_session.pending_prepare_stage = -1;
+    snprintf(g_tutorial_session.error, sizeof(g_tutorial_session.error), "%s",
+             prepared ? "" : "abort_prepare_failed");
+    tutorial_unlock();
+    g_solve_execution_plan.active = false;
+    atomic_store(&g_tutorial_requested, false);
+    atomic_store(&g_flip_completed, true);
+    return prepared;
 }
 
 static bool handle_gripper_shell_line(const char *line)
@@ -1003,7 +1617,7 @@ static int load_main_cfg(const char* file_path) {
     }
 
     // 定义所有配置项的标记
-    cfg.solver_mode = CUBE_SOLVER_CFOP;
+    cfg.solver_mode = CUBE_SOLVER_MIN2PHASE;
 
     typedef struct {
         bool background_discard_frames;
@@ -1183,7 +1797,7 @@ static int load_main_cfg(const char* file_path) {
     CHECK_FLAG(flags.camera_ae_level,           "CAMERA_AE_LEVEL");
     CHECK_FLAG(flags.color_detect_points,       "COLOR_DETECT_POINTS");
     CHECK_FLAG(flags.auto_cube_detect,          "AUTO_CUBE_DETECT");
-    CHECK_FLAG_WARN(flags.solver_mode,          "SOLVER_MODE (defaults to CFOP)");
+    CHECK_FLAG_WARN(flags.solver_mode,          "SOLVER_MODE (defaults to MIN2PHASE)");
     CHECK_FLAG(flags.performance_test,          "PERFORMANCE_TEST");
     CHECK_FLAG(flags.scramble_sequence,         "SCRAMBLE_SEQUENCE");
     CHECK_FLAG(flags.hs_equal_level,            "HS_EQUAL_LEVEL");
@@ -2101,6 +2715,94 @@ static esp_err_t cfop_check_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t cfop_tutorial_handler(httpd_req_t *req)
+{
+    const size_t response_size = 49152;
+    char *response = heap_caps_calloc(1, response_size,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (response == NULL) {
+        response = calloc(1, response_size);
+    }
+    if (response == NULL) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return ESP_FAIL;
+    }
+    if (!tutorial_lock(pdMS_TO_TICKS(500))) {
+        free(response);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "tutorial busy");
+    }
+
+    char *cursor = response;
+    size_t remaining = response_size;
+    tutorial_session_t *session = &g_tutorial_session;
+    char white_center[2] = {session->white_green_pos[0], '\0'};
+    char green_center[2] = {session->white_green_pos[1], '\0'};
+
+    json_append_raw(&cursor, &remaining, "{");
+    json_append_pair_int(&cursor, &remaining, "session_id", (int)session->session_id, false);
+    json_append_pair_string(&cursor, &remaining, "state", tutorial_state_name(session->state), true);
+    json_append_pair_int(&cursor, &remaining, "current_stage", session->current_stage, true);
+    json_append_pair_int(&cursor, &remaining, "completed_stages", session->completed_stages, true);
+    json_append_pair_int(&cursor, &remaining, "pending_prepare_stage", session->pending_prepare_stage, true);
+    json_append_pair_string(&cursor, &remaining, "error", session->error, true);
+    json_append_pair_string(&cursor, &remaining, "input_facelets", session->input_facelets, true);
+    json_append_pair_string(&cursor, &remaining, "target_facelets", session->target_facelets, true);
+    json_append_pair_string(&cursor, &remaining, "normalized_facelets",
+                            g_cfop_camera_result.normalized_facelets, true);
+    json_append_pair_string(&cursor, &remaining, "normalization_map",
+                            g_cfop_camera_result.normalization_map, true);
+    json_append_pair_string(&cursor, &remaining, "comparison_frame",
+                            "white_down_green_front", true);
+    json_append_pair_string(&cursor, &remaining, "white_center", white_center, true);
+    json_append_pair_string(&cursor, &remaining, "green_center", green_center, true);
+    json_append_pair_string(&cursor, &remaining, "equivalent_scramble",
+                            session->equivalent_scramble, true);
+    json_append_pair_int(&cursor, &remaining, "equivalent_scramble_moves",
+                         session->equivalent_scramble_moves, true);
+    json_append_pair_bool(&cursor, &remaining, "equivalent_scramble_verified",
+                          session->equivalent_scramble_verified, true);
+    json_append_raw(&cursor, &remaining, ",\"stages\":[");
+    for (int stage = 0; stage < SOLVE_EXECUTION_MAX_STAGES; stage++) {
+        if (stage > 0) {
+            json_append_raw(&cursor, &remaining, ",");
+        }
+        json_append_raw(&cursor, &remaining, "{");
+        json_append_pair_string(&cursor, &remaining, "name",
+                                g_solve_execution_plan.stage_name[stage], false);
+        json_append_pair_string(&cursor, &remaining, "raw_formula",
+                                tutorial_stage_raw_formula(stage), true);
+        json_append_pair_string(&cursor, &remaining, "robot_formula",
+                                tutorial_stage_robot_formula(stage), true);
+        json_append_pair_string(&cursor, &remaining, "before_facelets",
+                                session->before_facelets[stage], true);
+        json_append_pair_string(&cursor, &remaining, "after_facelets",
+                                session->after_facelets[stage], true);
+        json_append_pair_bool(&cursor, &remaining, "verified",
+                              session->stage_verified[stage], true);
+        json_append_pair_bool(&cursor, &remaining, "empty",
+                              tutorial_stage_robot_formula(stage)[0] == '\0', true);
+        json_append_pair_int(&cursor, &remaining, "estimated_ms",
+                             g_solve_execution_plan.stage_time_ms[stage], true);
+        json_append_pair_int(&cursor, &remaining, "actual_ms",
+                             session->actual_time_ms[stage], true);
+        json_append_raw(&cursor, &remaining, "}");
+    }
+    json_append_raw(&cursor, &remaining, "]}");
+    tutorial_unlock();
+
+    if (remaining <= 1) {
+        free(response);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "tutorial response too large");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t ret = httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+    free(response);
+    return ret;
+}
+
 static int spiffs_replace_file(const char *tmp_path, const char *dst_path)
 {
     char bak_path[96];
@@ -2579,12 +3281,33 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
             enqueue_motion_cmd(CMD_GRIPPER_HOME);
         }
         else if (strcmp((char *)ws_pkt.payload, "prepare_cube") == 0) {
-            ESP_LOGI(TAG, "web command: gp");
+            ESP_LOGI(TAG, "web command: reset capture then gp for cube placement");
+            atomic_store(&g_capture_reset, true);
             enqueue_motion_cmd(CMD_GRIPPER_PREPARE);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "tutorial_start") == 0) {
+            ESP_LOGI(TAG, "web command: tutorial_start");
+            enqueue_motion_cmd(CMD_TUTORIAL_START);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "tutorial_next") == 0) {
+            ESP_LOGI(TAG, "web command: tutorial_next");
+            enqueue_motion_cmd(CMD_TUTORIAL_NEXT_STAGE);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "tutorial_retry_prepare") == 0) {
+            ESP_LOGI(TAG, "web command: tutorial_retry_prepare");
+            enqueue_motion_cmd(CMD_TUTORIAL_RETRY_PREPARE);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "tutorial_abort") == 0) {
+            ESP_LOGI(TAG, "web command: tutorial_abort");
+            enqueue_motion_cmd(CMD_TUTORIAL_ABORT);
         }
         else if (strcmp((char *)ws_pkt.payload, "reset_capture") == 0) {
             ESP_LOGI(TAG, "web command: reset_capture");
             atomic_store(&g_capture_reset, true);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "system_reset") == 0) {
+            ESP_LOGW(TAG, "web command: system_reset");
+            request_system_reset();
         }
         else if (strcmp((char *)ws_pkt.payload, "restore") == 0) {
             int state = atomic_load(&g_camera_state);
@@ -2733,6 +3456,14 @@ void setup_servers(void) {
         };
         httpd_register_uri_handler(camera_httpd, &cfop_check_post);
 
+        httpd_uri_t cfop_tutorial_get = {
+            .uri = "/cfop/tutorial",
+            .method = HTTP_GET,
+            .handler = cfop_tutorial_handler,
+            .user_ctx = NULL
+        };
+        httpd_register_uri_handler(camera_httpd, &cfop_tutorial_get);
+
     } else {
         ESP_LOGE(TAG, "Failed to start main HTTP server on port %d", config.server_port);
     }
@@ -2784,14 +3515,12 @@ void motion_task(void *arg)
     (void)arg;
     bool emm42_ready = emm42_test_id_scan() == 0;
     ESP_LOGW(TAG, "EMM42 safe test step 04 ready=%d", emm42_ready);
-    if (cfg.auto_cube_detect == CUBE_DETECT_AUTO) {
-        if (emm42_ready) {
-            ESP_LOGW(TAG, "AUTO_CUBE_DETECT=2: auto gh then gp before camera detection");
-            motion_reset_all();
-            if (cmd_zero() == 0) {
-                atomic_store(&g_cube_clamped, false);
-                atomic_store(&g_motor_enable, false);
-                two_finger_prepare();
+        if (cfg.auto_cube_detect == CUBE_DETECT_AUTO) {
+            if (emm42_ready) {
+                ESP_LOGW(TAG, "AUTO_CUBE_DETECT=2: auto gh then gp before camera detection");
+                motion_reset_all();
+                if (cmd_zero() == 0) {
+                    prepare_for_cube_placement("startup placement");
             } else {
                 emm42_test_disable_all();
                 atomic_store(&g_cube_clamped, false);
@@ -2806,6 +3535,10 @@ void motion_task(void *arg)
     while (1) {
         motion_cmd_msg_t msg;
         if (xQueueReceive(motion_cmd_queue, &msg, pdMS_TO_TICKS(1000)) != pdPASS) {
+            continue;
+        }
+        if (msg.type == CMD_SYSTEM_RESET) {
+            reset_robot_runtime_state();
             continue;
         }
         if (!emm42_ready) {
@@ -2854,9 +3587,9 @@ void motion_task(void *arg)
             atomic_store(&g_motor_enable, false);
             two_finger_init();
         } else if (msg.type == CMD_GRIPPER_PREPARE) {
-            atomic_store(&g_cube_clamped, false);
-            atomic_store(&g_motor_enable, false);
-            two_finger_prepare();
+            prepare_for_cube_placement("manual placement");
+        } else if (msg.type == CMD_GRIPPER_SAFE_PREPARE) {
+            safe_clamp_then_prepare("tutorial error handoff", false);
         } else if (msg.type == CMD_GRIPPER_CLAMP) {
             if (two_finger_clamp() == 0) {
                 atomic_store(&g_cube_clamped, true);
@@ -2875,6 +3608,8 @@ void motion_task(void *arg)
             gripper_request_stop();
             motion_stop_current_monitor();
             gripper_dump_debug_state();
+        } else if (msg.type == CMD_SYSTEM_RESET) {
+            reset_robot_runtime_state();
         } else if (msg.type == CMD_GRIPPER_SPIN) {
             switch (msg.arg_int) {
                 case 1:
@@ -2893,13 +3628,22 @@ void motion_task(void *arg)
                     ESP_LOGE(TAG, "invalid gripper spin selector=%d", msg.arg_int);
                     break;
             }
+        } else if (msg.type == CMD_TUTORIAL_START) {
+            tutorial_start_capture();
+        } else if (msg.type == CMD_TUTORIAL_PLAN_READY) {
+            tutorial_enter_plan_ready();
+        } else if (msg.type == CMD_TUTORIAL_NEXT_STAGE) {
+            tutorial_execute_next_stage();
+        } else if (msg.type == CMD_TUTORIAL_RETRY_PREPARE) {
+            tutorial_retry_prepare();
+        } else if (msg.type == CMD_TUTORIAL_ABORT) {
+            tutorial_abort();
         } else if (msg.type == CMD_MOTIONS) {
             atomic_store(&g_motor_enable, true);
             bool executed = g_solve_execution_plan.active
                 ? run_solve_execution_plan()
                 : run_coupled_motion_sequence_from_shell();
-            if (executed) {
-                finish_motion_sequence_for_cube_removal();
+            if (executed && finish_motion_sequence_for_cube_removal()) {
                 atomic_store(&g_flip_completed, true);
             } else {
                 g_solve_execution_plan.active = false;
@@ -2977,6 +3721,10 @@ void motion_task(void *arg)
             }
             continue;
         }
+        if (msg.type == CMD_SYSTEM_RESET) {
+            reset_robot_runtime_state();
+            continue;
+        }
         // 如果电机状态异常，不执行任何指令
         if(!motor_ready){
             continue;
@@ -3028,14 +3776,13 @@ void motion_task(void *arg)
                     } else if (two_finger_clamp() == 0 && motions(g_motion_sequence) == 0) {
                         executed = true;
                     }
-                    if(!executed){
+                    if(!executed || !finish_motion_sequence_for_cube_removal()){
                         g_solve_execution_plan.active = false;
                         atomic_store(&g_motor_error, true);
                         disable_all();
-                    }else{
-                        finish_motion_sequence_for_cube_removal();
+                    } else {
+                        atomic_store(&g_flip_completed, true);
                     }
-                    atomic_store(&g_flip_completed, true);
                 }
                 break;
             case CMD_MOTIONS_DIRECT:
@@ -3085,7 +3832,10 @@ void motion_task(void *arg)
                 two_finger_init();
                 break;
             case CMD_GRIPPER_PREPARE:
-                two_finger_prepare();
+                prepare_for_cube_placement("manual placement");
+                break;
+            case CMD_GRIPPER_SAFE_PREPARE:
+                safe_clamp_then_prepare("tutorial error handoff", false);
                 break;
             case CMD_GRIPPER_CLAMP:
                 two_finger_clamp();
@@ -3102,6 +3852,24 @@ void motion_task(void *arg)
                 gripper_request_stop();
                 motion_stop_current_monitor();
                 gripper_dump_debug_state();
+                break;
+            case CMD_SYSTEM_RESET:
+                reset_robot_runtime_state();
+                break;
+            case CMD_TUTORIAL_START:
+                tutorial_start_capture();
+                break;
+            case CMD_TUTORIAL_PLAN_READY:
+                tutorial_enter_plan_ready();
+                break;
+            case CMD_TUTORIAL_NEXT_STAGE:
+                tutorial_execute_next_stage();
+                break;
+            case CMD_TUTORIAL_RETRY_PREPARE:
+                tutorial_retry_prepare();
+                break;
+            case CMD_TUTORIAL_ABORT:
+                tutorial_abort();
                 break;
             default:
                 ESP_LOGW(TAG, "unknown motion command: %d", msg.type);
@@ -3596,14 +4364,9 @@ static void clear_solve_execution_plan(void)
 }
 
 static bool add_formula_to_solve_execution_plan(const char *stage_name,
-                                                const char *formula,
-                                                char current_state[3])
+                                                 const char *formula,
+                                                 char current_state[3])
 {
-    if (formula == NULL || formula[0] == '\0') {
-        ESP_LOGI(TAG, "[solve] %s has no moves", stage_name);
-        return true;
-    }
-
     solve_execution_plan_t *plan = &g_solve_execution_plan;
     if (plan->stage_count >= SOLVE_EXECUTION_MAX_STAGES) {
         ESP_LOGE(TAG, "[solve] too many execution stages");
@@ -3611,6 +4374,13 @@ static bool add_formula_to_solve_execution_plan(const char *stage_name,
     }
 
     int stage = plan->stage_count;
+    snprintf(plan->stage_name[stage], sizeof(plan->stage_name[stage]), "%s", stage_name);
+    if (formula == NULL || formula[0] == '\0') {
+        ESP_LOGI(TAG, "[solve] %s has no moves", stage_name);
+        plan->stage_count++;
+        return true;
+    }
+
     char initial_state[3] = {current_state[0], current_state[1], '\0'};
     char next_state[3] = {0};
     int time_ms = solution_to_motion_with_final_state(
@@ -3620,7 +4390,6 @@ static bool add_formula_to_solve_execution_plan(const char *stage_name,
         return false;
     }
 
-    snprintf(plan->stage_name[stage], sizeof(plan->stage_name[stage]), "%s", stage_name);
     plan->stage_time_ms[stage] = time_ms;
     plan->total_motion_time_ms += time_ms;
     current_state[0] = next_state[0];
@@ -3634,20 +4403,36 @@ static bool add_formula_to_solve_execution_plan(const char *stage_name,
 }
 
 static int build_solve_execution_plan(const char facelets[55],
-                                      const char white_green_pos[3])
+                                      const char white_green_pos[3],
+                                      cube_solver_mode_t solver_mode)
 {
     clear_solve_execution_plan();
-    if (cube_facelets_are_solved(facelets)) {
-        ESP_LOGI(TAG, "[solve] cube is already completed; no motions will run");
-        return 1;
+    bool solved_input = cube_facelets_are_solved(facelets);
+    solve_execution_plan_t *plan = &g_solve_execution_plan;
+    if (solved_input && solver_mode == CUBE_SOLVER_MIN2PHASE) {
+        int time_ms = run_scramble(plan->stage_motion[0], cfg.scramble_sequence,
+                                   white_green_pos);
+        if (time_ms < 0 || plan->stage_motion[0][0] == '\0') {
+            ESP_LOGE(TAG, "[solve] scramble formula-to-motion conversion failed");
+            clear_solve_execution_plan();
+            return -1;
+        }
+        snprintf(plan->solver_name, sizeof(plan->solver_name), "SCRAMBLE");
+        snprintf(plan->stage_name[0], sizeof(plan->stage_name[0]), "Scramble");
+        plan->stage_time_ms[0] = time_ms;
+        plan->total_motion_time_ms = time_ms;
+        plan->stage_count = 1;
+        plan->active = true;
+        ESP_LOGI(TAG, "[solve] plan ready solver=%s stages=1 estimated=%dms",
+                 plan->solver_name, plan->total_motion_time_ms);
+        return 0;
     }
 
-    solve_execution_plan_t *plan = &g_solve_execution_plan;
     char current_state[3] = "RU";
     snprintf(plan->solver_name, sizeof(plan->solver_name), "%s",
-             cube_solver_mode_name(cfg.solver_mode));
+             cube_solver_mode_name(solver_mode));
 
-    if (cfg.solver_mode == CUBE_SOLVER_CFOP) {
+    if (solver_mode == CUBE_SOLVER_CFOP) {
         if (!run_cfop_camera_test_from_facelets(facelets, white_green_pos) ||
             !g_cfop_camera_result.cfop_solved) {
             ESP_LOGE(TAG, "[solve] CFOP solver did not produce a complete solution");
@@ -3668,8 +4453,10 @@ static int build_solve_execution_plan(const char facelets[55],
         }
 
         for (int i = 0; i + 1 < plan->stage_count; i++) {
-            plan->pause_after_ms[i] = SOLVE_STAGE_PAUSE_MS;
-            plan->total_motion_time_ms += SOLVE_STAGE_PAUSE_MS;
+            if (plan->stage_motion[i][0] != '\0') {
+                plan->pause_after_ms[i] = SOLVE_STAGE_PAUSE_MS;
+                plan->total_motion_time_ms += SOLVE_STAGE_PAUSE_MS;
+            }
         }
     } else {
         int time_ms = run_solve(facelets, plan->stage_motion[0],
@@ -3687,6 +4474,11 @@ static int build_solve_execution_plan(const char facelets[55],
 
     if (plan->stage_count == 0) {
         ESP_LOGI(TAG, "[solve] solver returned an empty formula; no motions will run");
+        return 1;
+    }
+
+    if (solved_input) {
+        ESP_LOGI(TAG, "[solve] cube is already completed; CFOP stages contain no motions");
         return 1;
     }
 
@@ -3782,7 +4574,8 @@ static void transform_solution(const char *src, char *dest, const char *face_map
     dest[j] = '\0';  // 结束字符串
 }
 
-static int run_scramble(char *sequence, char *fixed_scramble, char white_green_pos[3]) {
+static int run_scramble(char *sequence, const char *fixed_scramble,
+                        const char white_green_pos[3]) {
     // 白中心块：white_green_pos[0]
     // 绿中心块：white_green_pos[1]
     int64_t time_start = esp_timer_get_time();
@@ -4044,6 +4837,7 @@ static void camera_task(void *arg)
             atomic_store(&g_flip_completed, true);
             atomic_store(&g_time_cost_us, 0);
             state = STATE_DETECTING;
+            atomic_store(&g_system_reset_requested, false);
         }
         if(ae_level != cfg.camera_ae_level) {
             ae_level = cfg.camera_ae_level;
@@ -4311,8 +5105,35 @@ static void camera_task(void *arg)
                     g_motion_sequence[0] = '\0';
                     g_estimate_time.motion_sequence = 0;
                     atomic_store(&g_flip_completed, false);
-                    int plan_ret = build_solve_execution_plan(g_cube_str, white_green_pos);
-                    if (plan_ret < 0) {
+                    bool tutorial_requested = atomic_load(&g_tutorial_requested);
+                    cube_solver_mode_t solver_mode = tutorial_requested
+                        ? CUBE_SOLVER_CFOP
+                        : CUBE_SOLVER_MIN2PHASE;
+                    ESP_LOGI(TAG, "[solve] route=%s solver=%s",
+                             tutorial_requested ? "web_cfop_tutorial" : "default_restore",
+                             cube_solver_mode_name(solver_mode));
+                    int plan_ret = -1;
+                    if (!atomic_load(&g_system_reset_requested)) {
+                        plan_ret = build_solve_execution_plan(g_cube_str, white_green_pos,
+                                                              solver_mode);
+                    }
+                    if (atomic_load(&g_system_reset_requested)) {
+                        ESP_LOGW(TAG, "[reset] discard solve result generated before reset");
+                        clear_solve_execution_plan();
+                    } else if (tutorial_requested) {
+                        if (plan_ret < 0) {
+                            tutorial_set_error("cfop_plan_failed", -1);
+                            enqueue_motion_cmd(CMD_GRIPPER_SAFE_PREPARE);
+                        } else if (!tutorial_prepare_plan(g_cube_str, white_green_pos)) {
+                            tutorial_set_error("cfop_plan_verification_failed", -1);
+                            clear_solve_execution_plan();
+                            enqueue_motion_cmd(CMD_GRIPPER_SAFE_PREPARE);
+                        } else {
+                            g_estimate_time.motion_sequence =
+                                g_solve_execution_plan.total_motion_time_ms;
+                            enqueue_motion_cmd(CMD_TUTORIAL_PLAN_READY);
+                        }
+                    } else if (plan_ret < 0) {
                         ESP_LOGE(TAG, "[solve] no execution plan; release cube");
                         enqueue_motion_cmd(CMD_RELEASE_CUBE);
                     } else if (plan_ret > 0) {
@@ -4359,7 +5180,14 @@ static void camera_task(void *arg)
 #endif
                 }else{
                     atomic_store(&g_flip_completed, false);
-                    enqueue_motion_cmd(CMD_RELEASE_CUBE);
+                    if (atomic_load(&g_system_reset_requested)) {
+                        ESP_LOGW(TAG, "[reset] discard color detection failure after reset");
+                    } else if (atomic_load(&g_tutorial_requested)) {
+                        tutorial_set_error("color_detection_failed", -1);
+                        enqueue_motion_cmd(CMD_GRIPPER_SAFE_PREPARE);
+                    } else {
+                        enqueue_motion_cmd(CMD_RELEASE_CUBE);
+                    }
                 }
                 
                 state = STATE_SOLVE;
@@ -4443,6 +5271,13 @@ void app_main(void)
     } else {
         ESP_LOGE(TAG, "CFOP adapter self-test failed: %d", cfop_self_test_ret);
     }
+    int cfop_normalization_test_ret = cfop_solver_normalization_self_test();
+    if (cfop_normalization_test_ret == CFOP_SOLVER_OK) {
+        ESP_LOGI(TAG, "CFOP normalization self-test passed (24 orientations)");
+    } else {
+        ESP_LOGE(TAG, "CFOP normalization self-test failed: %d",
+                 cfop_normalization_test_ret);
+    }
     // --------------------------- 初始化WIFI热点 ---------------------------
     // Initialize NVS
     esp_err_t ret = nvs_flash_init();
@@ -4464,6 +5299,11 @@ void app_main(void)
     motion_cmd_queue = xQueueCreate(8, sizeof(motion_cmd_msg_t));
     if (motion_cmd_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create motion command queue");
+        return;
+    }
+    g_tutorial_mutex = xSemaphoreCreateMutex();
+    if (g_tutorial_mutex == NULL) {
+        ESP_LOGE(TAG, "Failed to create tutorial mutex");
         return;
     }
     // jpeg传输队列

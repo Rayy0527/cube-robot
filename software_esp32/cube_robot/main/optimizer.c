@@ -8,6 +8,9 @@
 #include "esp_log.h"
 #include "optimizer.h"
 
+_Static_assert(MOTION_SEQUENCE_LEN >= MAX_ACTIONS * 64 + 64,
+               "MOTION_SEQUENCE_LEN is too small for MAX_ACTIONS");
+
 // 调试宏定义
 static const char *TAG = "optimizer";
 

@@ -36,6 +36,10 @@ typedef struct {
 } cfop_solver_result_t;
 
 int cfop_solver_solve_facelets(const char facelets[55], cfop_solver_result_t *result);
+int cfop_solver_normalize_camera_facelets(const char facelets[55],
+                                          const char white_green_pos[3],
+                                          char normalized[55]);
+int cfop_solver_normalization_self_test(void);
 int cfop_solver_solve_camera_facelets(const char facelets[55],
                                       const char white_green_pos[3],
                                       cfop_solver_result_t *result);

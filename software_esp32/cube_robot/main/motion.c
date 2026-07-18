@@ -1127,6 +1127,20 @@ static SemaphoreHandle_t g_emm42_bus_mutex = NULL;
 static bool g_gripper_params_ready = false;
 static int32_t g_gripper_home_reference[4] = {0};
 static bool g_gripper_home_reference_valid = false;
+
+#if EMM42_TEST_ENABLED
+static bool emm42_abort_if_requested(const char *context)
+{
+    if (!atomic_load(&g_gripper_stop_requested)) {
+        return false;
+    }
+    ESP_LOGW(TAG, "[motion] stop requested during %s; hold all axes",
+             context != NULL ? context : "motion");
+    emm42_hold_all_axes_current();
+    return true;
+}
+#endif
+
 int32_t *get_g_angle(void){
     return g_angles;
 }
@@ -1458,6 +1472,9 @@ static int emm42_wait_idle(uint8_t node_id, int timeout_ms)
 {
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
     while (esp_timer_get_time() < deadline) {
+        if (emm42_abort_if_requested("wait idle")) {
+            return -1;
+        }
         uint8_t status = 0;
         if (emm42_read_status_flag(node_id, &status) != 0) {
             return -1;
@@ -1486,6 +1503,9 @@ static int emm42_wait_motion_settle(uint8_t node_id, int32_t target_pos, int tim
     bool have_last = false;
 
     while (esp_timer_get_time() < deadline) {
+        if (emm42_abort_if_requested("motion settle")) {
+            return -1;
+        }
         uint8_t status = 0;
         int32_t pos = 0;
         if (emm42_read_status_flag(node_id, &status) != 0 ||
@@ -1595,6 +1615,9 @@ static int emm42_wait_gripper_clamp_settle(uint8_t node_id, int32_t target_pos,
     }
 
     while (esp_timer_get_time() < deadline) {
+        if (emm42_abort_if_requested("gripper clamp settle")) {
+            return -1;
+        }
         uint8_t status = 0;
         int32_t pos = 0;
         uint16_t phase_current_ma = 0;
@@ -1673,6 +1696,9 @@ static int emm42_wait_gripper_clamp_overlap(uint8_t node_id, int32_t start_pos,
     int clamp_max_current_ma = gripper_clamp_max_current_for_node(node_id);
     int32_t last_pos = start_pos;
     while (esp_timer_get_time() < deadline) {
+        if (emm42_abort_if_requested("gripper clamp overlap")) {
+            return -1;
+        }
         uint8_t status = 0;
         int32_t pos = 0;
         uint16_t phase_current_ma = 0;
@@ -1744,6 +1770,9 @@ static int emm42_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
     }
 
     while (esp_timer_get_time() < deadline) {
+        if (emm42_abort_if_requested("motion target wait")) {
+            return -1;
+        }
         bool all_done = true;
         for (int node_id = 1; node_id <= 4; node_id++) {
             int idx = node_id - 1;
@@ -1863,6 +1892,9 @@ static int emm42_wait_motion_targets_open_overlap(const int32_t target_pos[4],
     }
 
     while (esp_timer_get_time() < deadline) {
+        if (emm42_abort_if_requested("motion overlap wait")) {
+            return -1;
+        }
         bool all_done = true;
         for (int node_id = 1; node_id <= 4; node_id++) {
             int idx = node_id - 1;
@@ -3613,13 +3645,6 @@ static int gripper_move_and_verify(gripper_action_t action, int32_t target, int 
         g_gripper_status.drift_mm = gripper_enc_to_mm(max(finger1_drift, finger3_drift));
     }
 
-    if (g_gripper_status.asymmetry_mm > verify_window_mm) {
-        g_gripper_status.result = fail_result;
-        g_gripper_status.fail_reason = GRIPPER_FAIL_ASYMMETRY_LEFT_RIGHT;
-        gripper_log_status(&g_gripper_status);
-        return -1;
-    }
-
     if (require_clamp_detection) {
         const int clamp_min_f1_ma = gripper_clamp_min_current_for_node(1);
         const int clamp_min_f3_ma = gripper_clamp_min_current_for_node(3);
@@ -4927,6 +4952,10 @@ static int emm42_move_motion_target_with_profile_mask(const int32_t target_pos[4
         return -1;
     }
     if (emm42_wait_motion_targets_mask(target_pos, 15000, final_pos, wait_mask) != 0) {
+        if (gripper_stop_requested()) {
+            emm42_hold_all_axes_current();
+            return -1;
+        }
         int32_t relieved_pos[4] = {0};
         if (emm42_relieve_stall_load(target_pos, relieved_pos) == 0) {
             for (int i = 0; i < 4; i++) {
@@ -4971,6 +5000,10 @@ static int emm42_move_motion_target_with_profile_mask_open_overlap(const int32_t
     if (emm42_wait_motion_targets_open_overlap(target_pos, start_pos, 15000,
                                                final_pos, wait_mask,
                                                open_overlap_mask) != 0) {
+        if (gripper_stop_requested()) {
+            emm42_hold_all_axes_current();
+            return -1;
+        }
         int32_t relieved_pos[4] = {0};
         if (emm42_relieve_stall_load(target_pos, relieved_pos) == 0) {
             for (int i = 0; i < 4; i++) {
@@ -5100,6 +5133,11 @@ static int emm42_hold_all_axes_current(void)
         if (emm42_hold_current_position((uint8_t)node_id, &held[node_id - 1]) == 0) {
             ok[node_id - 1] = true;
         }
+    }
+
+    if ((ok[0] || ok[1] || ok[2] || ok[3]) && emm42_sync_start() != 0) {
+        ESP_LOGE(TAG, "[motion] failed to trigger held-position targets");
+        return -1;
     }
 
     if (ok[RIGHT_FINGER_1] && ok[RIGHT_ARM_2] && ok[LEFT_FINGER_3] && ok[LEFT_ARM_4]) {
@@ -5252,7 +5290,19 @@ static int emm42_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
              cmd.cmd,
              (long)arm_stage_target[RIGHT_FINGER_1], (long)arm_stage_target[RIGHT_ARM_2],
              (long)arm_stage_target[LEFT_FINGER_3], (long)arm_stage_target[LEFT_ARM_4]);
-    if (emm42_move_motion_target(arm_stage_target, final_pos) != 0) {
+    /*
+     * The clearance finger is already travelling toward its open target.  Once
+     * it reaches the configured overlap point, the active arm may safely
+     * start.  Do not turn that permitted overlap back into a strict settle
+     * requirement by waiting for the clearance finger again in this stage.
+     */
+    const uint8_t active_arm_wait_mask = cmd.left_right == RIGHT ?
+        (EMM42_WAIT_F1 | EMM42_WAIT_A2) :
+        (EMM42_WAIT_F3 | EMM42_WAIT_A4);
+    if (emm42_move_motion_target_with_profile_mask(arm_stage_target, final_pos,
+                                                   emm42_effective_safe_speed(),
+                                                   emm42_effective_safe_accel(),
+                                                   active_arm_wait_mask) != 0) {
         emm42_hold_all_axes_current();
         ESP_LOGE(TAG, "Emm42 staged flip active arm failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -6069,6 +6119,9 @@ int motion_run_direct_sequence(const char *actions)
     int32_t error[4] = {0};
     int32_t max_error[4] = {0};
     for (int i = 0; i < cmd_count; i++) {
+        if (emm42_abort_if_requested("direct motion sequence")) {
+            return -1;
+        }
         if (cmd_list[i].type != TYPE_TWIST) {
             ESP_LOGE(TAG, "direct motions only support T actions, cmd=0x%02X", cmd_list[i].cmd);
             return -1;
@@ -6110,6 +6163,10 @@ int motions(const char *actions)
     int32_t error[4] = {0};
     int32_t max_error[4] = {0};
     for (int i = 0; i < cmd_count; i++) {
+        if (emm42_abort_if_requested("planned motion sequence")) {
+            motion_grip_state_invalidate();
+            return -1;
+        }
         if (i > 0 && cmd_list[i].type == TYPE_TWIST) {
             int clamp_side = -1;
             const char *prev_action = NULL;

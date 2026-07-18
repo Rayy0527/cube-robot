@@ -351,7 +351,14 @@ static bool solver_formula_token_is_valid(const char *start, size_t len)
     if (len == 2 && (start[1] == '\'' || start[1] == '2')) {
         return true;
     }
+    // Some solver tables use a redundant prime after a 180-degree turn.
+    if (len == 3 && start[1] == '2' && start[2] == '\'') {
+        return true;
+    }
     if (len == 6 && strncmp(start + 1, "prime", 5) == 0) {
+        return true;
+    }
+    if (len == 7 && start[1] == '2' && strncmp(start + 2, "prime", 5) == 0) {
         return true;
     }
     return false;
@@ -410,7 +417,15 @@ static int sanitize_solver_formula(const char *raw, char out[CFOP_STAGE_LEN])
 
         size_t next = i + 1;
         char suffix = '\0';
-        if (scan[next] == '\'' || scan[next] == '2') {
+        if (scan[next] == '2') {
+            suffix = scan[next++];
+            // R2' and R2prime are both equivalent to R2.
+            if (scan[next] == '\'') {
+                next++;
+            } else if (strncmp(scan + next, "prime", 5) == 0) {
+                next += 5;
+            }
+        } else if (scan[next] == '\'') {
             suffix = scan[next++];
         } else if (strncmp(scan + next, "prime", 5) == 0) {
             suffix = '\'';
@@ -573,6 +588,58 @@ static int normalize_camera_facelets_to_white_bottom_green_front(const char face
     snprintf(normalization_map, 64, "U->%c,R->%c,F->%c,D->%c,L->%c,B->%c",
              remap[0], remap[1], remap[2], remap[3], remap[4], remap[5]);
     return cfop_validate_facelets(normalized) == CFOP_OK ? CFOP_SOLVER_OK : CFOP_SOLVER_ERR_FACELETS;
+}
+
+int cfop_solver_normalize_camera_facelets(const char facelets[55],
+                                          const char white_green_pos[3],
+                                          char normalized[55])
+{
+    char normalization_map[64];
+    char fixed_to_original[6];
+    return normalize_camera_facelets_to_white_bottom_green_front(facelets,
+                                                                 white_green_pos,
+                                                                 normalized,
+                                                                 normalization_map,
+                                                                 fixed_to_original);
+}
+
+int cfop_solver_normalization_self_test(void)
+{
+    static const char faces[] = "URFDLB";
+    int tested = 0;
+
+    for (size_t white = 0; white < sizeof(faces) - 1; white++) {
+        cfop_vec3_t white_vec;
+        if (!cfop_face_vector(faces[white], &white_vec)) {
+            return CFOP_SOLVER_ERR_VALIDATE;
+        }
+        for (size_t green = 0; green < sizeof(faces) - 1; green++) {
+            cfop_vec3_t green_vec;
+            if (!cfop_face_vector(faces[green], &green_vec)) {
+                return CFOP_SOLVER_ERR_VALIDATE;
+            }
+            if (cfop_vec_dot(white_vec, green_vec) != 0) {
+                continue;
+            }
+
+            char white_green_pos[3] = {faces[white], faces[green], '\0'};
+            char normalized[55];
+            int ret = cfop_solver_normalize_camera_facelets(CFOP_SOLVED_FACELETS,
+                                                            white_green_pos,
+                                                            normalized);
+            if (ret != CFOP_SOLVER_OK ||
+                strcmp(normalized, CFOP_SOLVED_FACELETS) != 0) {
+                ESP_LOGE(TAG,
+                         "normalization self-test failed white=%c green=%c ret=%d state=%s",
+                         faces[white], faces[green], ret,
+                         ret == CFOP_SOLVER_OK ? normalized : "invalid");
+                return CFOP_SOLVER_ERR_VALIDATE;
+            }
+            tested++;
+        }
+    }
+
+    return tested == 24 ? CFOP_SOLVER_OK : CFOP_SOLVER_ERR_VALIDATE;
 }
 
 static int cfop_solver_solve_facelets_with_map(const char facelets[55],

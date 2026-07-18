@@ -298,6 +298,23 @@ body::before {
 .cube-preview { display: grid; gap: 2px; justify-items: center; }
 .cube-face { display: grid; gap: 2px; }
 .cube-strip { display: grid; gap: 2px; }
+.case-cube-net {
+  display: grid;
+  grid-template-columns: repeat(4, max-content);
+  grid-template-areas: ". up . ." "left front right back" ". down . .";
+  gap: 3px;
+  justify-content: center;
+  align-items: center;
+}
+.case-cube-net .case-face-u { grid-area: up; }
+.case-cube-net .case-face-r { grid-area: right; }
+.case-cube-net .case-face-f { grid-area: front; }
+.case-cube-net .case-face-d { grid-area: down; }
+.case-cube-net .case-face-l { grid-area: left; }
+.case-cube-net .case-face-b { grid-area: back; }
+.case-preview-note { margin-top: 10px; color: var(--text-muted); font-size: .72rem; text-align: center; }
+.case-preview-copy { margin-top: 10px; display: grid; gap: 6px; }
+.case-preview-copy .text-line { padding: 7px 9px; font-size: .75rem; }
 .face { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); }
 .face-cell { border-radius: 1px; }
 
@@ -378,19 +395,199 @@ body::before {
 .menu-item { padding: 9px 13px; cursor: pointer; font-size: .85rem; }
 .menu-item:hover { background: rgba(99,102,241,.16); }
 .formula-section-label { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: .85rem; }
+.tutorial-console { padding: 20px; border-radius: var(--radius-md); border: 1px solid rgba(16,185,129,.35); background: radial-gradient(circle at 88% 12%, rgba(16,185,129,.13), transparent 32%), linear-gradient(145deg, rgba(8,22,32,.98), rgba(12,18,28,.98)); box-shadow: var(--shadow-lg); display: grid; gap: 18px; }
+.tutorial-head { display: flex; align-items: end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.tutorial-head h2 { color: #fff; font-size: 1.45rem; }
+.tutorial-head p { color: var(--text-muted); margin-top: 6px; line-height: 1.65; }
+.tutorial-status { min-width: 220px; padding: 10px 14px; border: 1px solid rgba(16,185,129,.32); border-radius: 999px; background: rgba(16,185,129,.08); color: #d1fae5; font-weight: 800; text-align: center; }
+.tutorial-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.tutorial-actions .btn:disabled { opacity: .42; cursor: not-allowed; transform: none; }
+.tutorial-stage-rail { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; }
+.tutorial-stage-chip { min-height: 78px; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,.03); color: inherit; display: grid; gap: 5px; text-align: left; cursor: pointer; }
+.tutorial-stage-chip strong { color: #fff; }
+.tutorial-stage-chip span { color: var(--text-muted); font-size: .8rem; }
+.tutorial-stage-chip.active { border-color: #f59e0b; background: rgba(245,158,11,.1); }
+.tutorial-stage-chip.complete { border-color: #10b981; background: rgba(16,185,129,.1); }
+.tutorial-stage-chip.error { border-color: #ef4444; background: rgba(239,68,68,.1); }
+.tutorial-body { display: grid; grid-template-columns: minmax(0,.9fr) minmax(0,1.1fr); gap: 14px; }
+.tutorial-panel { min-width: 0; padding: 15px; border-radius: 12px; border: 1px solid var(--border); background: rgba(0,0,0,.2); }
+.tutorial-panel h3 { color: #fff; margin-bottom: 12px; }
+.tutorial-formula { display: grid; gap: 9px; }
+.tutorial-formula label { color: var(--text-muted); font-size: .78rem; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; }
+.tutorial-formula pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 54px; padding: 11px; border-radius: 9px; background: #050b12; border: 1px solid var(--border); font: 700 .86rem/1.65 "Cascadia Mono", monospace; }
+.tutorial-formula .raw-formula { color: #f8fafc; }
+.tutorial-formula .robot-formula { color: #6ee7b7; }
+.tutorial-compare { display: grid; grid-template-columns: repeat(2, minmax(230px, 1fr)); gap: 12px; }
+.tutorial-state-box { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: rgba(4,12,14,.62); }
+.tutorial-state-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.tutorial-state-head strong { color: #f8fafc; font-size: .9rem; }
+.tutorial-state-head span { color: var(--text-muted); font-size: .72rem; }
+.tutorial-net { --sticker-size: clamp(13px, 1.15vw, 17px); display: grid; grid-template-columns: repeat(4, max-content); grid-template-areas: ". up . ." "left front right back" ". down . ."; gap: 5px; justify-content: center; padding: 12px 8px; border-radius: 10px; border: 1px solid rgba(170,226,212,.08); background: #061012; overflow-x: auto; }
+.tutorial-face { position: relative; padding: 4px; border-radius: 5px; background: #172326; box-shadow: 0 3px 10px rgba(0,0,0,.28); }
+.tutorial-face-grid { display: grid; grid-template-columns: repeat(3, var(--sticker-size)); grid-auto-rows: var(--sticker-size); gap: 2px; }
+.tutorial-sticker { border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.28); transition: box-shadow .2s ease, transform .2s ease; }
+.tutorial-sticker.changed { position: relative; z-index: 1; box-shadow: inset 0 0 0 2px #ff9f43, 0 0 8px rgba(255,159,67,.6); transform: scale(.94); }
+.tutorial-sticker.placeholder { background: #2a383a; box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); }
+.tutorial-net .face-u { grid-area: up; }.tutorial-net .face-r { grid-area: right; }.tutorial-net .face-f { grid-area: front; }.tutorial-net .face-d { grid-area: down; }.tutorial-net .face-l { grid-area: left; }.tutorial-net .face-b { grid-area: back; }
+.tutorial-change-summary { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 28px; color: var(--text-muted); font-size: .78rem; text-align: center; }
+.tutorial-change-dot { width: 10px; height: 10px; border-radius: 3px; border: 2px solid #ff9f43; box-shadow: 0 0 7px rgba(255,159,67,.45); }
+.tutorial-meta { margin-top: 10px; color: var(--text-muted); font-size: .82rem; line-height: 1.7; }
+.tutorial-review-list { display: grid; gap: 8px; }
+.tutorial-review-item { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255,255,255,.025); color: var(--text-muted); font-size: .84rem; }
+.tutorial-review-item strong { color: #fff; }
+.tutorial-scramble-head { display: flex; align-items: start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.tutorial-scramble-head p { margin-top: 5px; color: var(--text-muted); font-size: .84rem; line-height: 1.65; }
+.tutorial-scramble-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.tutorial-scramble-formula { min-width: 0; padding: 11px; border: 1px solid var(--border); border-radius: 9px; background: rgba(0,0,0,.2); }
+.tutorial-scramble-formula label { display: block; margin-bottom: 7px; color: var(--text-muted); font-size: .75rem; font-weight: 800; letter-spacing: .05em; }
+.tutorial-scramble-formula pre { min-height: 48px; white-space: pre-wrap; overflow-wrap: anywhere; color: #fff; font: 700 .86rem/1.65 "Cascadia Mono", monospace; }
+.tutorial-scramble-status { color: var(--text-muted); font-size: .82rem; line-height: 1.65; }
+.tutorial-scramble-status.verified { color: #86efcf; }
+#scrambleSequence.replay-prefilled { border-color: #ff9f43; box-shadow: 0 0 0 3px rgba(255,159,67,.16); }
 @media (max-width: 1180px) { .console-grid { grid-template-columns: 1fr; } .console-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 720px) { .console-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); } .console-row, .console-slider { grid-template-columns: 1fr; display: grid; } }
+@media (max-width: 900px) { .tutorial-body { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .console-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); } .console-row, .console-slider { grid-template-columns: 1fr; display: grid; } .tutorial-stage-rail { grid-template-columns: 1fr 1fr; } .tutorial-compare, .tutorial-scramble-grid { grid-template-columns: 1fr; } .tutorial-net { --sticker-size: 15px; } }
+
+/* Precision workbench visual system */
+:root {
+  --bg-deep: #071315;
+  --bg-surface: #102124;
+  --bg-card: rgba(16, 33, 36, .9);
+  --primary: #35d0aa;
+  --primary-glow: rgba(53, 208, 170, .2);
+  --success: #35d0aa;
+  --warning: #ff9f43;
+  --danger: #ff5d5d;
+  --text-main: #eef8f5;
+  --text-muted: #8fa9a4;
+  --border: rgba(170, 226, 212, .11);
+  --border-bright: rgba(170, 226, 212, .23);
+  --radius-lg: 22px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
+  --shadow-lg: 0 24px 70px rgba(0, 0, 0, .28);
+}
+html { scroll-behavior: smooth; }
+body {
+  font-family: "Microsoft YaHei UI", "Source Han Sans SC", "PingFang SC", sans-serif;
+  background-color: var(--bg-deep);
+  background-image: radial-gradient(circle at 10% 0%, rgba(53,208,170,.13), transparent 26%), radial-gradient(circle at 88% 8%, rgba(255,159,67,.09), transparent 23%), linear-gradient(rgba(118,172,160,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(118,172,160,.035) 1px, transparent 1px);
+  background-size: auto, auto, 34px 34px, 34px 34px;
+  padding: 18px 24px 40px;
+}
+body::before { display: none; }
+.page { gap: 20px; }
+.site-bar {
+  position: sticky; top: 10px; z-index: 80; min-height: 58px; padding: 8px 10px 8px 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  border: 1px solid var(--border-bright); border-radius: 16px;
+  background: rgba(7, 19, 21, .84); backdrop-filter: blur(18px); box-shadow: 0 14px 36px rgba(0,0,0,.24);
+}
+.brand-lockup { display: flex; align-items: center; gap: 11px; min-width: max-content; }
+.brand-mark { width: 36px; height: 36px; display: grid; grid-template-columns: repeat(2,1fr); gap: 3px; padding: 5px; border-radius: 10px; background: #0b181a; border: 1px solid var(--border-bright); transform: rotate(-4deg); }
+.brand-mark i { display: block; border-radius: 3px; }.brand-mark i:nth-child(1){background:#35d0aa}.brand-mark i:nth-child(2){background:#ff9f43}.brand-mark i:nth-child(3){background:#f4d35e}.brand-mark i:nth-child(4){background:#4c8dff}
+.brand-copy { display: grid; line-height: 1.08; }.brand-copy strong { color: #fff; font: 800 .92rem/1 "Bahnschrift", "Microsoft YaHei UI", sans-serif; letter-spacing: .04em; }.brand-copy span { margin-top: 5px; color: var(--text-muted); font-size: .65rem; letter-spacing: .12em; text-transform: uppercase; }
+.site-nav { display: flex; align-items: center; gap: 4px; }
+.site-nav a { padding: 9px 13px; border-radius: 9px; color: var(--text-muted); text-decoration: none; font-size: .82rem; font-weight: 800; transition: .18s ease; }
+.site-nav a:hover { color: #fff; background: rgba(53,208,170,.11); }
+.connection-chip { display: flex; align-items: center; gap: 8px; min-width: max-content; padding: 8px 12px; border-radius: 999px; color: #f9c6c6; background: rgba(255,93,93,.09); border: 1px solid rgba(255,93,93,.2); font-size: .76rem; font-weight: 800; }
+.connection-chip::before { content:""; width: 7px; height: 7px; border-radius: 50%; background: #ff5d5d; box-shadow: 0 0 0 4px rgba(255,93,93,.1); }
+.connection-chip.online { color: #bff8e7; background: rgba(53,208,170,.09); border-color: rgba(53,208,170,.25); }.connection-chip.online::before { background:#35d0aa; box-shadow:0 0 0 4px rgba(53,208,170,.12); }
+.hero { padding: 52px; border-color: var(--border-bright); background: linear-gradient(125deg, rgba(17,39,41,.98) 0 58%, rgba(10,25,28,.98) 58%); box-shadow: var(--shadow-lg); }
+.hero::before { content:""; position:absolute; inset:0; pointer-events:none; opacity:.16; background: repeating-conic-gradient(from 45deg at 83% 52%, #35d0aa 0 25%, transparent 0 50%) 0 0/52px 52px; mask-image: linear-gradient(90deg, transparent 55%, #000); }
+.hero::after { top:-55%; right:-12%; width:520px; height:520px; background:radial-gradient(circle, rgba(255,159,67,.15), transparent 66%); }
+.hero-grid { grid-template-columns: minmax(0,1.25fr) minmax(300px,.75fr); gap: 56px; }
+.hero-kicker { padding: 7px 13px; color: #93f0d8; background: rgba(53,208,170,.08); border-color: rgba(53,208,170,.24); font-family:"Bahnschrift",sans-serif; }
+.hero h1 { max-width: 720px; color:#fff; background:none; -webkit-text-fill-color:initial; font: 800 clamp(2.55rem,5vw,4.8rem)/.98 "Bahnschrift", "Microsoft YaHei UI", sans-serif; letter-spacing:-.035em; }
+.hero h1 em { color: var(--primary); font-style:normal; }
+.hero p { max-width:680px; color:#a8c0bb; font-size:1rem; }
+.hero-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:24px; }
+.hero-link { min-height:42px; padding:10px 16px; display:inline-flex; align-items:center; border-radius:10px; color:#071315; background:var(--primary); text-decoration:none; font-size:.84rem; font-weight:900; }
+.hero-link.secondary { color:#dcebe7; background:transparent; border:1px solid var(--border-bright); }
+.hero-strip { margin-top:32px; gap:8px; }
+.hero-card { position:relative; padding:15px 16px; border-radius:11px; background:rgba(4,13,15,.36); border-color:var(--border); overflow:hidden; }
+.hero-card::before { content:""; position:absolute; left:0; top:0; bottom:0; width:2px; background:var(--primary); opacity:.7; }
+.hero-card:hover { transform:translateY(-2px); border-color:rgba(53,208,170,.34); background:rgba(53,208,170,.06); }
+.hero-card strong { color:#fff; font:800 1.55rem/1 "Bahnschrift",sans-serif; }
+.hero-panel { padding:24px; background:rgba(4,13,15,.58); border-color:var(--border-bright); backdrop-filter:blur(8px); }
+.hero-panel h2 { color:#ffb66f; font-family:"Bahnschrift",sans-serif; }
+.track-card { position:relative; padding:14px 14px 14px 50px; border:1px solid var(--border); border-left:1px solid var(--border); background:rgba(255,255,255,.025); }
+.track-card:hover { border-color:rgba(53,208,170,.3); background:rgba(53,208,170,.06); }
+.track-index { position:absolute; left:14px; top:14px; color:#ffad5c; font:800 .74rem/1 "Bahnschrift",sans-serif; letter-spacing:.08em; }
+.console-section, .tutorial-console, #formulaLibrary { scroll-margin-top: 86px; }
+.console-section { padding:20px; border:1px solid var(--border); border-radius:var(--radius-lg); background:rgba(10,26,29,.72); box-shadow:var(--shadow-lg); }
+.console-head { padding:2px 2px 15px; border-bottom:1px solid var(--border); }
+.console-head h2, .tutorial-head h2 { font:800 1.5rem/1.1 "Bahnschrift", "Microsoft YaHei UI", sans-serif; letter-spacing:-.01em; }
+.console-head h2::before, .tutorial-head h2::before { content:"//"; margin-right:10px; color:var(--primary); font-family:"Cascadia Mono",monospace; }
+.formula-section-label { margin:0; padding:8px 11px; border:1px solid rgba(255,159,67,.22); border-radius:999px; color:#ffc48a; background:rgba(255,159,67,.08); }
+.console-grid { gap:12px; }
+.console-card { padding:18px; border-color:var(--border); background:linear-gradient(145deg, rgba(17,37,40,.96), rgba(12,28,31,.96)); box-shadow:none; }
+.console-card > h3 { display:flex; align-items:center; gap:9px; padding-bottom:12px; border-bottom:1px solid var(--border); font-size:.9rem; letter-spacing:.04em; }
+.console-card > h3::before { content:""; width:7px; height:7px; border-radius:2px; background:#ff9f43; box-shadow:0 0 0 4px rgba(255,159,67,.09); }
+.console-status { background:rgba(2,10,12,.38); border-color:var(--border); }
+.console-status-label { color:#8ea8a3; }.console-status-value { color:#eef8f5; background:rgba(255,255,255,.025); }
+.console-status-value .progress-bar { background:linear-gradient(90deg, rgba(53,208,170,.52), rgba(255,159,67,.35)); }
+.btn, .toggle-btn { min-height:40px; border-radius:9px; border-color:var(--border-bright); background:#14292c; box-shadow:inset 0 1px rgba(255,255,255,.03); font-size:.82rem; }
+.btn:hover, .toggle-btn:hover { border-color:rgba(53,208,170,.52); background:#193335; box-shadow:0 8px 22px rgba(0,0,0,.2); }
+.btn-success { background:rgba(53,208,170,.13); border-color:rgba(53,208,170,.34); color:#b8f7e6; }.btn-warn { background:rgba(255,159,67,.12); border-color:rgba(255,159,67,.31); color:#ffd0a3; }.btn-danger { background:rgba(255,93,93,.11); border-color:rgba(255,93,93,.28); color:#ffc1c1; }.btn-info { background:rgba(76,141,255,.11); border-color:rgba(76,141,255,.26); color:#c9ddff; }
+.text-input, .field input, .field select { border-color:var(--border); background:#091719; color:#ecf7f4; }
+.text-input:focus, .field input:focus, .field select:focus { border-color:var(--primary); box-shadow:0 0 0 3px rgba(53,208,170,.12); }
+.console-subpanel { border-color:var(--border); background:rgba(255,255,255,.018); }
+.video-container, .cube-layout-container { border-color:var(--border-bright); background:#030b0c; }
+.tutorial-console { padding:22px; border-color:rgba(53,208,170,.3); background:radial-gradient(circle at 93% 0%, rgba(53,208,170,.13), transparent 28%), linear-gradient(145deg,#102427,#0b1b1e); }
+.tutorial-status { color:#c7f9eb; border-color:rgba(53,208,170,.28); background:rgba(53,208,170,.09); }
+.tutorial-stage-chip { border-color:var(--border); background:rgba(3,12,14,.34); }
+.tutorial-stage-chip:hover { border-color:var(--border-bright); transform:translateY(-1px); }
+.tutorial-stage-chip.active { border-color:#ff9f43; background:rgba(255,159,67,.09); box-shadow:inset 0 0 0 1px rgba(255,159,67,.08); }.tutorial-stage-chip.complete { border-color:rgba(53,208,170,.45); background:rgba(53,208,170,.08); }
+.tutorial-panel { border-color:var(--border); background:rgba(2,10,12,.33); }
+.tutorial-formula pre { background:#030b0d; border-color:var(--border); }
+.tutorial-review-item { border-color:var(--border); background:rgba(255,255,255,.02); }
+.shell { gap:14px; grid-template-columns:280px minmax(0,1fr) 370px; }
+.panel, .toolbar, .card, .method-card { border-color:var(--border); background:rgba(15,32,35,.94); box-shadow:0 16px 46px rgba(0,0,0,.2); }
+.sidebar { top:88px; padding:20px; max-height:calc(100vh - 108px); }
+.side-title h3 { color:#74e4c8; letter-spacing:.12em; }
+.rail-btn { background:rgba(255,255,255,.018); border-color:var(--border); }.rail-btn:hover { color:#fff; border-color:var(--border-bright); background:rgba(53,208,170,.06); }.rail-btn.active { color:#061311; background:var(--primary); border-color:var(--primary); box-shadow:none; }
+.toolbar { padding:18px; }
+.summary { background:linear-gradient(135deg,rgba(53,208,170,.08),rgba(255,159,67,.05)); border-color:var(--border); }
+.method-card:hover, .card:hover, .card.active { border-color:rgba(53,208,170,.45); background:rgba(53,208,170,.055); box-shadow:0 14px 36px rgba(0,0,0,.24); }
+.card.active { border-left-color:#ff9f43; }
+.preview-box, .detail-preview { border-color:var(--border); background:#071416; }
+.tag { background:rgba(255,255,255,.045); }.tag.gold { color:#ffbe7c; background:rgba(255,159,67,.08); border-color:rgba(255,159,67,.2); }
+.detail { top:88px; max-height:calc(100vh - 108px); background:#102124; padding:24px; }
+.detail-card, .robot-box, .source-box, .variant-box, .live-box { border-color:var(--border); background:rgba(255,255,255,.02); }
+.load-more { background:rgba(53,208,170,.06); border-color:var(--border); }.load-more:hover { border-color:rgba(53,208,170,.45); background:rgba(53,208,170,.1); }
+.page > * { animation:workbench-rise .55s cubic-bezier(.2,.75,.25,1) both; }.page > *:nth-child(2){animation-delay:.05s}.page > *:nth-child(3){animation-delay:.1s}.page > *:nth-child(4){animation-delay:.15s}
+@keyframes workbench-rise { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:none; } }
+@media (prefers-reduced-motion: reduce) { html{scroll-behavior:auto}.page>*{animation:none}.btn,.card,.hero-card{transition:none} }
+@media (max-width:1180px) { .shell{grid-template-columns:240px minmax(0,1fr)} .detail{grid-column:1/-1;position:static;max-height:none}.hero-grid{grid-template-columns:1fr}.hero-panel{display:none} }
+@media (max-width:760px) { body{padding:10px}.site-bar{top:6px}.site-nav{display:none}.brand-copy span{display:none}.connection-chip{padding:8px 10px}.hero{padding:30px 22px}.hero h1{font-size:2.5rem}.hero-strip{grid-template-columns:1fr 1fr}.shell{grid-template-columns:1fr}.sidebar{position:static;max-height:none}.console-section,.tutorial-console{padding:14px}.console-head{align-items:flex-start}.formula-section-label{display:none}.tutorial-stage-rail{grid-template-columns:1fr 1fr}.tutorial-actions .btn{flex:1 1 145px} }
 
 </style>
 </head>
 <body>
 <div class="page">
+  <header class="site-bar">
+    <div class="brand-lockup">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="brand-copy"><strong>CUBE ROBOT</strong><span>Teaching Workbench</span></span>
+    </div>
+    <nav class="site-nav" aria-label="页面导航">
+      <a href="#robotConsole">机器人控制</a>
+      <a href="#cfopTutorial">CFOP 教学</a>
+      <a href="#formulaLibrary">公式资料库</a>
+    </nav>
+    <div class="connection-chip" id="topConnection">机器人离线</div>
+  </header>
   <section class="hero">
   <div class="hero-grid">
     <div>
       <div class="hero-kicker">Interactive Cube Learning</div>
-      <h1>魔方机器人智能教学中心</h1>
-      <p>欢迎来到你的全方位魔方进阶伙伴。在这里，我们通过机器人实时演示与海量算法精讲，带你攻克从入门到竞速的每一个技术难点。跟随机器人，开启你的魔方高手之路。</p>
+      <h1>想要成为魔方高手？<br><em>这里，就够了。</em></h1>
+      <p>从摄像头识别到 CFOP 分阶段演示，再到完整公式资料库，把实物操作、状态对比和复盘放进同一个教学工作台。</p>
+      <div class="hero-actions">
+        <a class="hero-link" href="#cfopTutorial">开始 CFOP 实机教学</a>
+        <a class="hero-link secondary" href="#formulaLibrary">浏览公式资料库</a>
+      </div>
       <div class="hero-strip">
         <div class="hero-card"><strong id="heroCaseCount">0</strong><span>实战案例</span></div>
         <div class="hero-card"><strong id="heroAlgCount">0</strong><span>精品算法</span></div>
@@ -401,16 +598,16 @@ body::before {
     <div class="hero-panel">
       <h2>你的进阶之路</h2>
       <div class="track-grid">
-        <div class="track-card"><strong>CFOP 竞速体系</strong><span>学习主流的层先还原逻辑，助你突破 SUB-20。</span></div>
-        <div class="track-card"><strong>Roux 桥式训练</strong><span>体验更具逻辑美的还原方式，掌握核心的 LSE 节奏。</span></div>
-        <div class="track-card"><strong>高阶挑战专题</strong><span>探索盲拧与最少步的奥秘，由机器人为你演示最精简的路径。</span></div>
+        <div class="track-card"><span class="track-index">01</span><strong>CFOP 竞速体系</strong><span>学习主流的层先还原逻辑，助你突破 SUB-20。</span></div>
+        <div class="track-card"><span class="track-index">02</span><strong>Roux 桥式训练</strong><span>体验更具逻辑美的还原方式，掌握核心的 LSE 节奏。</span></div>
+        <div class="track-card"><span class="track-index">03</span><strong>高阶挑战专题</strong><span>探索盲拧与最少步的奥秘，由机器人为你演示最精简的路径。</span></div>
       </div>
     </div>
   </div>
 </section>
 
 
-  <section class="robot-console console-section">
+  <section class="robot-console console-section" id="robotConsole">
     <div class="console-head">
       <div>
         <h2>机器人教学控制台</h2>
@@ -435,11 +632,11 @@ body::before {
           <button id="disableMotors" class="btn btn-danger" type="button"><span>禁用电机</span></button>
           <button id="enableMotors" class="btn btn-success" type="button"><span>使能电机</span></button>
           <button id="goHome" class="btn btn-warn" type="button"><span>回零点</span></button>
-          <button id="prepareCube" class="btn btn-info" type="button"><span>预备放置</span></button>
+          <button id="prepareCube" class="btn btn-info" type="button" title="重置识别状态，然后进入 gp，等待放入魔方"><span>预备放置并重置识别</span></button>
           <button id="clampCube" class="btn btn-info" type="button"><span>夹紧魔方</span></button>
           <button id="releaseCube" class="btn btn-info" type="button"><span>松开魔方</span></button>
           <a href="config.html" target="_blank" class="btn btn-neutral"><span>配置文件</span></a>
-          <button id="resetCapture" class="btn btn-warn" type="button">重置识别状态</button>
+          <button id="systemReset" class="btn btn-danger" type="button" title="立即停止当前动作，清空排队命令、识别状态、求解计划和 CFOP 教学会话">终止全部任务</button>
         </div>
         <div class="console-row">
           <input type="text" id="motionSequence" class="text-input" value="L*T R*T L-T L+T R-T R+T L1 R*F L0 R1 L*F R0 L1 R+F L0 L1 R-F L0 R1 L+F R0 R1 L-F R0 L2 L+N L0 R2 R+N L+F R0 L2 L+N R+F L0 R2 R+N L-F R0 L2 L+N R-F L0 L2 L+N R*F L0 R2 R+N R0 R2 R+N L*F R0">
@@ -474,6 +671,61 @@ body::before {
         </div>
       </section>
     </div>
+  </section>
+
+  <section class="tutorial-console" id="cfopTutorial">
+    <div class="tutorial-head">
+      <div>
+        <h2>CFOP 实机分阶段教学</h2>
+        <p>在 gp 状态放入魔方后，一键夹紧并识别，生成 Cross、F2L、OLL、PLL 计划；每次只执行当前阶段。</p>
+      </div>
+      <div class="tutorial-status" id="tutorialStatus">等待开始</div>
+    </div>
+    <div class="tutorial-actions">
+      <button class="btn btn-success" id="tutorialStart" type="button">夹紧、识别并生成 CFOP 计划</button>
+      <button class="btn btn-warn" id="tutorialNext" type="button" disabled>执行下一阶段</button>
+      <button class="btn btn-info" id="tutorialRetry" type="button" disabled>重试 gc → gp</button>
+      <button class="btn btn-danger" id="tutorialAbort" type="button" disabled>结束教学</button>
+      <button class="btn btn-neutral" id="tutorialLive" type="button" hidden>返回当前会话</button>
+    </div>
+    <div class="tutorial-stage-rail" id="tutorialStageRail"></div>
+    <div class="tutorial-body">
+      <section class="tutorial-panel">
+        <h3 id="tutorialStageTitle">尚未生成阶段计划</h3>
+        <div class="tutorial-formula">
+          <label>求解器原始公式</label>
+          <pre class="raw-formula" id="tutorialRawFormula">等待摄像头识别</pre>
+          <label>机器人执行公式</label>
+          <pre class="robot-formula" id="tutorialRobotFormula">等待坐标转换</pre>
+        </div>
+        <div class="tutorial-meta" id="tutorialMeta"></div>
+      </section>
+      <section class="tutorial-panel">
+        <h3>阶段前后状态对比</h3>
+        <div class="tutorial-compare" id="tutorialCompare"><div class="empty">等待生成六面状态对比。</div></div>
+      </section>
+    </div>
+    <section class="tutorial-panel">
+      <div class="tutorial-scramble-head">
+        <div>
+          <h3>复盘等价打乱</h3>
+          <p>根据本次摄像头识别状态反推，并统一转换为控制台可直接使用的白顶绿前公式。</p>
+        </div>
+        <button class="btn btn-warn" id="tutorialUseScramble" type="button" disabled>填入控制台打乱公式</button>
+      </div>
+      <div class="tutorial-scramble-grid">
+        <div class="tutorial-scramble-formula">
+          <label>复盘等价打乱 · 白顶绿前</label>
+          <pre id="tutorialEquivalentScramble">等待识别魔方状态</pre>
+        </div>
+      </div>
+      <div class="tutorial-scramble-status">控制台放置提醒：绿色面朝前，左手机械爪夹红色面，右手机械爪夹白色面。</div>
+      <div class="tutorial-scramble-status" id="tutorialScrambleStatus">完成识别后，将使用 min2phase 逆解生成并校验等价打乱。</div>
+    </section>
+    <section class="tutorial-panel">
+      <h3>本机复盘记录</h3>
+      <div class="tutorial-review-list" id="tutorialReviewList"></div>
+    </section>
   </section>
 
   <section class="shell" id="formulaLibrary">
@@ -580,8 +832,19 @@ body::before {
 const RAW = JSON.parse(document.getElementById("training-data").textContent);
 const PALETTE = {"w":"#f7f5ef","y":"#f2c84b","g":"#2ba56d","b":"#3070d7","r":"#da4e45","o":"#f28f35","l":"#d7dde6"};
 const COLOR_NAMES = {"white":"白","yellow":"黄","green":"绿","blue":"蓝","red":"红","orange":"橙"};
+const COLOR_CODES = {"white":"w","yellow":"y","green":"g","blue":"b","red":"r","orange":"o"};
 const OPPOSITE = {"white":"yellow","yellow":"white","green":"blue","blue":"green","red":"orange","orange":"red"};
 const ADJACENT = {"white":["green","red","blue","orange"],"yellow":["green","orange","blue","red"],"green":["yellow","red","white","orange"],"blue":["yellow","orange","white","red"],"red":["yellow","blue","white","green"],"orange":["yellow","green","white","blue"]};
+const CASE_FACE_ORDER = "URFDLB";
+const CASE_FACE_OFFSETS = {U:0,R:9,F:18,D:27,L:36,B:45};
+const CASE_MOVE_DEFS = {
+  U:["y",-1,pos => pos[1] === 1], R:["x",-1,pos => pos[0] === 1], F:["z",-1,pos => pos[2] === 1],
+  D:["y",1,pos => pos[1] === -1], L:["x",1,pos => pos[0] === -1], B:["z",1,pos => pos[2] === -1],
+  u:["y",-1,pos => pos[1] >= 0], r:["x",-1,pos => pos[0] >= 0], f:["z",-1,pos => pos[2] >= 0],
+  d:["y",1,pos => pos[1] <= 0], l:["x",1,pos => pos[0] <= 0], b:["z",1,pos => pos[2] <= 0],
+  M:["x",1,pos => pos[0] === 0], E:["y",1,pos => pos[1] === 0], S:["z",-1,pos => pos[2] === 0],
+  x:["x",-1,() => true], y:["y",-1,() => true], z:["z",-1,() => true],
+};
 const STEP_ORDER = ["Cross","F2L","Advanced F2L","OLL","PLL","COLL","WV","VLS","OLLCP","ZBLL","CMLL","SBLS","EO4A","LSE","ELL","CLS","Anti PLL","SV","F<R,U>F'","Old Pochmann","M2 / 3-style","FMC"];
 const PROJECT_ORDER = ["全部","CFOP","桥式","通用进阶","盲拧","最少步","单手"];
 const VARIANT_ORDER = ["全部","标准","2-Look","单手","讲解"];
@@ -609,6 +872,91 @@ const METHOD_COPY = {
   "M2 / 3-style": "盲拧进阶：更高效的交换体系。前者简化边交换，后者强调交换子与三循环。",
   "FMC": "策略思维：最少步不只是背公式，更是对魔方结构的极限拆解。重点是插入与交换子的应用。"
 };
+
+function caseFaceGeometry(face, row, col){
+  if (face === "U") return {normal:[0,1,0], position:[col - 1,1,row - 1]};
+  if (face === "R") return {normal:[1,0,0], position:[1,1 - row,1 - col]};
+  if (face === "F") return {normal:[0,0,1], position:[col - 1,1 - row,1]};
+  if (face === "D") return {normal:[0,-1,0], position:[col - 1,-1,1 - row]};
+  if (face === "L") return {normal:[-1,0,0], position:[-1,1 - row,col - 1]};
+  return {normal:[0,0,-1], position:[1 - col,1 - row,-1]};
+}
+
+function rotateCaseVector(vector, axis, direction){
+  const [x, y, z] = vector;
+  if (axis === "x") return direction > 0 ? [x,-z,y] : [x,z,-y];
+  if (axis === "y") return direction > 0 ? [z,y,-x] : [-z,y,x];
+  return direction > 0 ? [-y,x,z] : [y,-x,z];
+}
+
+function createSolvedCaseCube(){
+  const stickers = [];
+  for (const face of CASE_FACE_ORDER) {
+    for (let index = 0; index < 9; index++) {
+      const geometry = caseFaceGeometry(face, Math.floor(index / 3), index % 3);
+      stickers.push({normal:geometry.normal, position:geometry.position, face});
+    }
+  }
+  return stickers;
+}
+
+function caseStickerKey(normal, position){
+  return normal.join(",") + "|" + position.join(",");
+}
+
+function caseCubeToFacelets(stickers){
+  const stickerMap = new Map(stickers.map(sticker => [caseStickerKey(sticker.normal, sticker.position), sticker.face]));
+  let facelets = "";
+  for (const face of CASE_FACE_ORDER) {
+    for (let index = 0; index < 9; index++) {
+      const geometry = caseFaceGeometry(face, Math.floor(index / 3), index % 3);
+      facelets += stickerMap.get(caseStickerKey(geometry.normal, geometry.position)) || "?";
+    }
+  }
+  return facelets;
+}
+
+function buildCaseFacelets(setup){
+  const stickers = createSolvedCaseCube();
+  const tokens = String(setup || "").replace(/[()]/g, " ").trim().split(/\s+/).filter(Boolean);
+  for (const rawToken of tokens) {
+    const token = rawToken.match(/^([URFDLBMESxyzurfdlb]|[URFDLB]w)(2)?('?)$/);
+    if (!token) throw new Error("Unsupported setup token: " + rawToken);
+    let move = token[1];
+    if (move.endsWith("w")) move = move[0].toLowerCase();
+    let turns = token[2] ? 2 : 1;
+    if (token[3] === "'") turns = 4 - turns;
+    const definition = CASE_MOVE_DEFS[move];
+    if (!definition) throw new Error("Unsupported setup move: " + move);
+    const [axis, direction, isAffected] = definition;
+    for (let turn = 0; turn < turns; turn++) {
+      for (const sticker of stickers) {
+        if (!isAffected(sticker.position)) continue;
+        sticker.position = rotateCaseVector(sticker.position, axis, direction);
+        sticker.normal = rotateCaseVector(sticker.normal, axis, direction);
+      }
+    }
+  }
+  return caseCubeToFacelets(stickers);
+}
+
+function prepareCaseFacelets(){
+  const failures = [];
+  let generated = 0;
+  RAW.cases.forEach(item => {
+    item.fc = "";
+    if (!item.u || !item.u.trim()) return;
+    try {
+      item.fc = buildCaseFacelets(item.u);
+      if (item.fc.length !== 54 || item.fc.includes("?")) throw new Error("Incomplete facelets");
+      generated++;
+    } catch (error) {
+      failures.push(item.i + ": " + error.message);
+    }
+  });
+  console.info("[training] six-face previews generated=" + generated + " explanatory=" + (RAW.cases.length - generated) + " failed=" + failures.length);
+  if (failures.length) console.warn("[training] six-face preview failures", failures);
+}
 let state = {
   project:"全部",
   step:"全部",
@@ -629,14 +977,26 @@ let robot = {
 };
 let ws = null;
 let colorTimer = null;
+let tutorialPollTimer = null;
+let tutorialData = null;
+let tutorialReviewSelection = null;
+let tutorialSelectedStage = null;
+let tutorialLastSessionId = null;
+let tutorialLastViewVersion = "";
+const TUTORIAL_REVIEW_KEY = "cfopTutorialReviewsV1";
 
 function buildSearchText(item){
   const variantText = item.vx.flatMap(variant => [variant.l, variant.n, ...variant.g.map(group => group.l + " " + group.a.join(" "))]).join(" ");
   return [item.t, item.p, item.s, item.g, item.n, item.u, item.ct, item.tg.join(" "), variantText].join(" ").toLowerCase();
 }
 
+function cleanFormulaForDemo(formula){
+  return String(formula || "").replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function init(){
   RAW.cases.forEach(item => { item.q = buildSearchText(item); });
+  prepareCaseFacelets();
   state.selectedId = RAW.cases[0] ? RAW.cases[0].i : "";
   fillHero();
   fillFilters();
@@ -645,6 +1005,7 @@ function init(){
   renderRails();
   render();
   initRobot();
+  initTutorial();
 }
 
 function fillHero(){
@@ -764,7 +1125,7 @@ function bindEvents(){
     if (demo) {
       const demoInput = document.getElementById("formulaDemoSequence");
       if (demoInput) {
-        demoInput.value = demo.dataset.demoAlg || "";
+        demoInput.value = cleanFormulaForDemo(demo.dataset.demoAlg);
         demoInput.focus();
       }
     }
@@ -876,7 +1237,7 @@ function renderCards(items){
   }
 
   host.innerHTML = visible.map(item => {
-    const preview = renderPreview(item.pv, true);
+    const preview = renderCasePreview(item, true);
     const labels = [...new Set(item.vx.map(variant => variant.l))];
     return '<article class="card'+(item.i === state.selectedId ? ' active' : '')+'" data-id="'+escapeAttr(item.i)+'">'+
       '<div class="preview-box">'+preview+'</div>'+
@@ -927,7 +1288,7 @@ function renderDetail(item){
       '<div class="tags"><span class="tag gold">'+escapeHtml(item.p)+'</span><span class="tag">'+escapeHtml(item.s)+'</span><span class="tag">'+escapeHtml(item.g)+'</span></div>'+
       '<h2>'+escapeHtml(item.t)+'</h2>'+
     '</div>'+
-    '<div class="detail-preview">'+renderPreview(item.pv, false)+'</div>'+
+    '<div class="detail-preview">'+renderCasePreview(item, false)+'</div>'+
     '<div class="detail-card"><p>'+escapeHtml(item.n)+'</p></div>'+
     '<div class="kv">'+
       renderKv("步骤", item.s)+
@@ -967,7 +1328,7 @@ function renderRobotBox(item){
   const top = OPPOSITE[state.bottom];
   const back = OPPOSITE[state.front];
   const ring = ADJACENT[state.bottom];
-  const right = ring[(ring.indexOf(state.front) + 1) % 4];
+  const right = ring[(ring.indexOf(state.front) + ring.length - 1) % ring.length];
   const left = OPPOSITE[right];
   const lines = [
     '推荐基准姿态：' + getPoseText(),
@@ -1015,52 +1376,51 @@ function renderLiveBox(){
   '</div>';
 }
 
-function renderPreview(preview, isSmall){
-  if (!preview) return '<div class="text-situation"><div class="text-line">暂无图示</div></div>';
-  if (preview.kind === "jcube") return renderJcube(preview, isSmall);
-  if (preview.kind === "icube") return renderIcube(preview.fl, isSmall);
-  if (preview.kind === "text") return '<div class="text-situation">'+preview.lines.map(line => '<div class="text-line">'+escapeHtml(line)+'</div>').join("")+'</div>';
-  return '<div class="text-situation"><div class="text-line">暂无图示</div></div>';
+function getPoseFaceCodes(){
+  const ring = ADJACENT[state.bottom] || [];
+  const frontIndex = ring.indexOf(state.front);
+  const right = ring[(frontIndex + ring.length - 1) % ring.length];
+  const left = OPPOSITE[right];
+  return {
+    U:COLOR_CODES[OPPOSITE[state.bottom]], R:COLOR_CODES[right], F:COLOR_CODES[state.front],
+    D:COLOR_CODES[state.bottom], L:COLOR_CODES[left], B:COLOR_CODES[OPPOSITE[state.front]],
+  };
 }
 
-function renderJcube(preview, isSmall){
-  return renderCubePreview(preview.us, [preview.ul, preview.uf, preview.ur, preview.ub], isSmall);
+function unspecifiedCaseFacelets(){
+  const facelets = Array(54).fill("?");
+  CASE_FACE_ORDER.split("").forEach(face => { facelets[CASE_FACE_OFFSETS[face] + 4] = face; });
+  return facelets.join("");
 }
 
-function renderIcube(fl, isSmall){
-  const parts = (fl.match(/.{1,9}/g) || []).filter(part => part.length === 9);
-  if (parts.length >= 5) return renderCubePreview(parts[0], parts.slice(1, 5), isSmall);
-  return renderCubeStrip(parts, isSmall ? 9 : 14);
+function renderCasePreview(item, isSmall){
+  const hasState = Boolean(item && item.fc && item.fc.length === 54);
+  const facelets = hasState ? item.fc : unspecifiedCaseFacelets();
+  const net = renderCaseCubeNet(facelets, isSmall);
+  if (hasState) return net;
+
+  const lines = item && item.pv && item.pv.kind === "text" ? item.pv.lines : [];
+  return '<div>'+net+
+    '<div class="case-preview-note">方法说明，无固定魔方状态</div>'+
+    (!isSmall && lines.length ? '<div class="case-preview-copy">'+lines.map(line => '<div class="text-line">'+escapeHtml(line)+'</div>').join("")+'</div>' : '')+
+  '</div>';
 }
 
-function renderCubePreview(topFace, rowFaces, isSmall){
-  const size = isSmall ? 9 : 14;
-  return '<div class="cube-preview">'+renderCubeFace(topFace, size)+renderCubeStrip(rowFaces, size)+'</div>';
+function renderCaseCubeNet(facelets, isSmall){
+  const size = isSmall ? 8 : 16;
+  const colors = getPoseFaceCodes();
+  return '<div class="case-cube-net" role="img" aria-label="六面展开魔方状态">'+
+    CASE_FACE_ORDER.split("").map(face => renderCaseCubeFace(facelets, face, size, colors)).join("")+
+  '</div>';
 }
 
-function renderCubeFace(face, size){
-  if (!face) return "";
-  return '<div class="cube-face" style="grid-template-columns:repeat(3,'+size+'px);grid-auto-rows:'+size+'px">'+face.split("").map(cell => cubeCell(cell)).join("")+'</div>';
-}
-
-function renderCubeStrip(faces, size){
-  const validFaces = (faces || []).filter(face => face && face.length);
-  if (!validFaces.length) return "";
-  const cells = [];
-  for (let row = 0; row < 3; row++) {
-    validFaces.forEach(face => {
-      cells.push(...face.slice(row * 3, row * 3 + 3).split(""));
-    });
-  }
-  return '<div class="cube-strip" style="grid-template-columns:repeat('+(validFaces.length * 3)+','+size+'px);grid-auto-rows:'+size+'px">'+cells.map(cell => cubeCell(cell)).join("")+'</div>';
-}
-
-function cubeCell(cell){
-  return '<div class="cube-cell'+(!cell ? ' blank' : '')+'" style="background:'+toColor(cell || "l")+'"></div>';
-}
-
-function toColor(cell){
-  return PALETTE[cell] || PALETTE.l;
+function renderCaseCubeFace(facelets, face, size, colors){
+  const offset = CASE_FACE_OFFSETS[face];
+  const cells = facelets.slice(offset, offset + 9).split("").map(cell => {
+    const colorCode = colors[cell] || "l";
+    return '<div class="cube-cell" style="background:'+PALETTE[colorCode]+'"></div>';
+  }).join("");
+  return '<div class="cube-face case-face-'+face.toLowerCase()+'" title="'+face+' 面" style="grid-template-columns:repeat(3,'+size+'px);grid-auto-rows:'+size+'px">'+cells+'</div>';
 }
 
 function getPoseText(){
@@ -1073,6 +1433,337 @@ function escapeHtml(text){
 
 function escapeAttr(text){
   return escapeHtml(text).replace(/'/g,"&#39;");
+}
+
+function initTutorial(){
+  document.getElementById("tutorialStart").addEventListener("click", () => {
+    tutorialReviewSelection = null;
+    tutorialSelectedStage = null;
+    document.getElementById("tutorialStart").disabled = true;
+    document.getElementById("tutorialStatus").textContent = "正在夹紧魔方，夹紧成功后开始识别";
+    sendTutorialCommand("tutorial_start");
+  });
+  document.getElementById("tutorialNext").addEventListener("click", () => {
+    const stage = Number(tutorialData && tutorialData.current_stage);
+    if (Number.isInteger(stage) && stage >= 0 && stage < 4) {
+      tutorialSelectedStage = stage;
+      renderTutorial(tutorialData);
+    }
+    sendTutorialCommand("tutorial_next");
+  });
+  document.getElementById("tutorialRetry").addEventListener("click", () => sendTutorialCommand("tutorial_retry_prepare"));
+  document.getElementById("tutorialAbort").addEventListener("click", () => sendTutorialCommand("tutorial_abort"));
+  document.getElementById("tutorialLive").addEventListener("click", () => {
+    tutorialReviewSelection = null;
+    tutorialSelectedStage = null;
+    renderTutorial(tutorialData);
+  });
+  document.getElementById("tutorialUseScramble").addEventListener("click", event => {
+    const formula = String(event.currentTarget.dataset.scramble || "").trim();
+    if (!formula) return;
+    const input = document.getElementById("scrambleSequence");
+    input.value = formula;
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+    input.classList.add("replay-prefilled");
+    document.getElementById("robotConsole").scrollIntoView({behavior:"smooth", block:"start"});
+    setTimeout(() => {
+      input.focus({preventScroll:true});
+      input.select();
+    }, 450);
+    setTimeout(() => input.classList.remove("replay-prefilled"), 2400);
+  });
+  document.getElementById("tutorialStageRail").addEventListener("click", event => {
+    const button = event.target.closest("[data-tutorial-stage]");
+    if (!button) return;
+    tutorialSelectedStage = Number(button.dataset.tutorialStage);
+    renderTutorial(tutorialReviewSelection || tutorialData, Boolean(tutorialReviewSelection));
+  });
+  document.getElementById("tutorialReviewList").addEventListener("click", event => {
+    const button = event.target.closest("[data-tutorial-review]");
+    if (!button) return;
+    const reviews = readTutorialReviews();
+    const review = reviews[Number(button.dataset.tutorialReview)];
+    if (review && review.data) {
+      tutorialReviewSelection = review.data;
+      tutorialSelectedStage = 0;
+      renderTutorial(review.data, true);
+      document.getElementById("cfopTutorial").scrollIntoView({behavior:"smooth", block:"start"});
+    }
+  });
+  renderTutorialReviews();
+  pollTutorial();
+  tutorialPollTimer = setInterval(pollTutorial, 400);
+}
+
+function sendTutorialCommand(command){
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    document.getElementById("tutorialStatus").textContent = "机器人未连接";
+    return;
+  }
+  ws.send(command);
+  setTimeout(pollTutorial, 80);
+  setTimeout(pollTutorial, 320);
+}
+
+function tutorialViewVersion(data){
+  const stages = Array.isArray(data && data.stages) ? data.stages : [];
+  return [
+    data && data.session_id,
+    data && data.state,
+    data && data.current_stage,
+    data && data.completed_stages,
+    data && data.input_facelets,
+    stages.map(stage => [stage.robot_formula || "", stage.actual_ms || 0].join(":" )).join("|")
+  ].join(";");
+}
+
+function tutorialAutoStageIndex(data){
+  const stages = Array.isArray(data && data.stages) ? data.stages : [];
+  if (!data || !data.input_facelets || stages.length !== 4) return null;
+  if (data.state === "finished") return 3;
+  if (data.state === "stage_complete") {
+    return Math.max(0, Math.min(3, (Number(data.completed_stages) || 1) - 1));
+  }
+  return Math.max(0, Math.min(3, Number(data.current_stage) || 0));
+}
+
+function syncTutorialStageSelection(data){
+  const version = tutorialViewVersion(data);
+  if (version === tutorialLastViewVersion) return;
+  tutorialLastViewVersion = version;
+  tutorialSelectedStage = tutorialAutoStageIndex(data);
+}
+
+function resetTutorialRuntimeView(){
+  tutorialReviewSelection = null;
+  tutorialSelectedStage = null;
+  tutorialLastSessionId = null;
+  tutorialLastViewVersion = "";
+  tutorialData = {state:"idle", current_stage:0, completed_stages:0, pending_prepare_stage:-1, stages:[]};
+  renderTutorial(tutorialData);
+}
+window.resetTutorialRuntimeView = resetTutorialRuntimeView;
+
+async function pollTutorial(){
+  if (!window.location.hostname) return;
+  try {
+    const response = await fetch("/cfop/tutorial?t=" + Date.now(), {cache:"no-store"});
+    if (!response.ok) return;
+    tutorialData = await response.json();
+    if (tutorialLastSessionId !== tutorialData.session_id) {
+      tutorialLastSessionId = tutorialData.session_id;
+      tutorialSelectedStage = null;
+      tutorialLastViewVersion = "";
+    }
+    saveTutorialReview(tutorialData);
+    if (!tutorialReviewSelection) {
+      syncTutorialStageSelection(tutorialData);
+      renderTutorial(tutorialData);
+    }
+  } catch (error) {}
+}
+
+function tutorialStateText(data){
+  const stage = data && data.stages && data.stages[Math.min(data.current_stage || 0, 3)];
+  const stageName = stage && stage.name ? stage.name : "CFOP";
+  const labels = {
+    idle:"等待开始",
+    scanning:"正在识别魔方并生成计划",
+    plan_ready:"计划已生成，等待执行 " + stageName,
+    stage_running:"正在执行 " + stageName,
+    stage_complete:stageName + " 等待手动开始",
+    finished:"四阶段执行完成，可查看复盘",
+    aborted:"教学已结束",
+  };
+  if (data && data.state === "error") return "发生错误：" + (data.error || "unknown");
+  return labels[data && data.state] || "等待开始";
+}
+
+function renderTutorial(data, reviewing){
+  const safeData = data || {state:"idle", current_stage:0, completed_stages:0, stages:[]};
+  const stages = Array.isArray(safeData.stages) ? safeData.stages : [];
+  const stateName = safeData.state || "idle";
+  const hasPlan = Boolean(safeData.input_facelets && stages.length === 4);
+  const active = ["scanning","plan_ready","stage_running","stage_complete","error"].includes(stateName);
+  const canNext = !reviewing && ["plan_ready","stage_complete"].includes(stateName) && safeData.current_stage < 4;
+  const equivalentScramble = String(safeData.console_scramble || safeData.equivalent_scramble || "").trim();
+  const scrambleVerified = Boolean(safeData.equivalent_scramble_verified);
+  const scrambleMoves = Number(safeData.equivalent_scramble_moves) || 0;
+
+  document.getElementById("tutorialEquivalentScramble").textContent = equivalentScramble || (hasPlan ? "未生成可用公式" : "等待识别魔方状态");
+  const scrambleStatus = document.getElementById("tutorialScrambleStatus");
+  scrambleStatus.classList.toggle("verified", scrambleVerified);
+  scrambleStatus.textContent = scrambleVerified
+    ? "软件校验通过 · 从复原状态执行后与识别状态一致 · " + scrambleMoves + " 步"
+    : hasPlan ? "等价打乱未通过软件校验，本次复盘不会提供执行按钮。" : "完成识别后，将使用 min2phase 逆解生成并校验等价打乱。";
+  const useScramble = document.getElementById("tutorialUseScramble");
+  useScramble.disabled = !scrambleVerified || !equivalentScramble;
+  useScramble.dataset.scramble = scrambleVerified ? equivalentScramble : "";
+
+  document.getElementById("tutorialStatus").textContent = reviewing ? "复盘记录" : tutorialStateText(safeData);
+  document.getElementById("tutorialStart").disabled = Boolean(reviewing) || !robot.connected || active;
+  document.getElementById("tutorialNext").disabled = !canNext;
+  document.getElementById("tutorialRetry").disabled = Boolean(reviewing) || stateName !== "error" || safeData.pending_prepare_stage < 0;
+  document.getElementById("tutorialAbort").disabled = Boolean(reviewing) || !active;
+  document.getElementById("tutorialLive").hidden = !reviewing;
+  if (canNext && stages[safeData.current_stage]) {
+    const next = stages[safeData.current_stage];
+    document.getElementById("tutorialNext").textContent = next.empty ? "确认 " + next.name + " 已完成" : "执行 " + next.name;
+  } else {
+    document.getElementById("tutorialNext").textContent = "执行下一阶段";
+  }
+
+  const rail = document.getElementById("tutorialStageRail");
+  const defaultNames = ["Cross","F2L","OLL","PLL"];
+  rail.innerHTML = defaultNames.map((name, index) => {
+    const stage = stages[index] || {};
+    const complete = index < (safeData.completed_stages || 0);
+    const current = index === safeData.current_stage && safeData.current_stage < 4;
+    const selected = tutorialSelectedStage === index;
+    const error = stateName === "error" && current;
+    const className = "tutorial-stage-chip" + (complete ? " complete" : current || selected ? " active" : "") + (error ? " error" : "");
+    const detail = complete ? "已完成" : current && stateName === "stage_running" ? "执行中" : stage.verified ? "软件验证通过" : "等待计划";
+    return '<button type="button" class="'+className+'" data-tutorial-stage="'+index+'"><strong>'+(index + 1)+'. '+escapeHtml(stage.name || name)+'</strong><span>'+escapeHtml(detail)+'</span></button>';
+  }).join("");
+
+  if (!hasPlan) {
+    document.getElementById("tutorialStageTitle").textContent = stateName === "scanning" ? "正在识别与计算" : "尚未生成阶段计划";
+    document.getElementById("tutorialRawFormula").textContent = "等待摄像头识别";
+    document.getElementById("tutorialRobotFormula").textContent = "等待坐标转换";
+    document.getElementById("tutorialMeta").textContent = "点击“识别并生成 CFOP 计划”后，机器人会夹紧魔方并进入现有摄像头识别流程。";
+    document.getElementById("tutorialCompare").innerHTML = renderTutorialComparison("", "", safeData, "等待生成计划");
+    return;
+  }
+
+  const defaultStageIndex = Math.min(safeData.current_stage >= 4 ? 3 : safeData.current_stage, 3);
+  const hasSelectedStage = Number.isInteger(tutorialSelectedStage) && tutorialSelectedStage >= 0 && tutorialSelectedStage < 4;
+  const stageIndex = hasSelectedStage ? tutorialSelectedStage : defaultStageIndex;
+  const stage = stages[stageIndex];
+  document.getElementById("tutorialStageTitle").textContent = (reviewing ? "复盘：" : "当前阶段：") + stage.name;
+  document.getElementById("tutorialRawFormula").textContent = stage.raw_formula || "已完成，无需动作";
+  document.getElementById("tutorialRobotFormula").textContent = stage.robot_formula || "已完成，无需执行动作";
+  document.getElementById("tutorialMeta").innerHTML =
+    "软件验证：" + (stage.verified ? "通过" : "未通过") +
+    "　预计动作：" + formatTutorialMs(stage.estimated_ms) +
+    "　实际动作：" + (stage.actual_ms ? formatTutorialMs(stage.actual_ms) : "未执行") +
+    "<br>识别中心：白=" + escapeHtml(safeData.white_center || "-") +
+    "，绿=" + escapeHtml(safeData.green_center || "-") +
+    "　归一化：" + escapeHtml(safeData.normalization_map || "-") +
+    "<br>状态图坐标：白底、绿前、橙右、红左";
+  const stageFacelets = resolveTutorialStageFacelets(stageIndex, stages, safeData);
+  document.getElementById("tutorialCompare").innerHTML = renderTutorialComparison(
+    stageFacelets.before, stageFacelets.after, safeData, stage.name
+  );
+}
+
+function formatTutorialMs(value){
+  const ms = Number(value) || 0;
+  return ms >= 1000 ? (ms / 1000).toFixed(2) + "s" : ms + "ms";
+}
+
+function tutorialColorMap(data){
+  const standard = {U:"#facc15",R:"#f97316",F:"#22c55e",D:"#f8fafc",L:"#ef4444",B:"#3b82f6"};
+  if (data && data.comparison_frame === "white_down_green_front") return standard;
+  const result = {};
+  String(data && data.normalization_map || "").split(",").forEach(pair => {
+    const parts = pair.split("->");
+    if (parts.length === 2 && standard[parts[1]]) result[parts[0]] = standard[parts[1]];
+  });
+  return result;
+}
+
+function normalizeTutorialFacelets(value){
+  const facelets = String(value || "").trim().toUpperCase();
+  return /^[URFDLB]{54}$/.test(facelets) ? facelets : "";
+}
+
+function resolveTutorialStageFacelets(stageIndex, stages, data){
+  const stage = stages[stageIndex] || {};
+  let before = normalizeTutorialFacelets(stage.before_facelets);
+  let after = normalizeTutorialFacelets(stage.after_facelets);
+  if (!before && stageIndex === 0) before = normalizeTutorialFacelets(data.input_facelets);
+  if (!before && stageIndex > 0) before = normalizeTutorialFacelets((stages[stageIndex - 1] || {}).after_facelets);
+  if (!after && stageIndex + 1 < stages.length) after = normalizeTutorialFacelets((stages[stageIndex + 1] || {}).before_facelets);
+  if (!after && stageIndex === 3) after = normalizeTutorialFacelets(data.target_facelets);
+  return {before:before, after:after};
+}
+
+function countTutorialChanges(before, after){
+  if (!before || !after || before.length !== 54 || after.length !== 54) return 0;
+  let changed = 0;
+  for (let index = 0; index < 54; index++) if (before[index] !== after[index]) changed++;
+  return changed;
+}
+
+function renderTutorialComparison(before, after, data, stageName){
+  const validBefore = normalizeTutorialFacelets(before);
+  const validAfter = normalizeTutorialFacelets(after);
+  const changed = countTutorialChanges(validBefore, validAfter);
+  const ready = Boolean(validBefore && validAfter);
+  const summary = ready
+    ? '<span class="tutorial-change-dot"></span><span>'+escapeHtml(stageName || "当前阶段")+' 共改变 '+changed+' 个贴纸位置，橙框表示发生变化的位置</span>'
+    : '<span>生成 CFOP 计划后，这里会显示执行前后的完整六面展开图</span>';
+  return '<div class="tutorial-state-box"><div class="tutorial-state-head"><strong>执行前</strong><span>固定白底绿前</span></div>'+renderTutorialNet(validBefore, validAfter, data)+'</div>'+
+    '<div class="tutorial-state-box"><div class="tutorial-state-head"><strong>执行后</strong><span>固定白底绿前</span></div>'+renderTutorialNet(validAfter, validBefore, data)+'</div>'+
+    '<div class="tutorial-change-summary">'+summary+'</div>';
+}
+
+function renderTutorialNet(facelets, compare, data){
+  const valid = Boolean(facelets && facelets.length === 54);
+  const offsets = {U:0,R:9,F:18,D:27,L:36,B:45};
+  const colors = tutorialColorMap(data);
+  return '<div class="tutorial-net" role="img" aria-label="六面展开魔方状态">'+["U","R","F","D","L","B"].map(face => {
+    const offset = offsets[face];
+    const letters = valid ? facelets.slice(offset, offset + 9).split("") : Array(9).fill("");
+    const cells = letters.map((letter, index) => {
+      const changed = valid && compare && compare.length === 54 && compare[offset + index] !== letter;
+      const color = valid ? (colors[letter] || robotFaceColor(letter)) : "#2a383a";
+      const title = valid ? face+String(index + 1)+" = "+letter : face+String(index + 1)+"，等待状态";
+      return '<div class="tutorial-sticker'+(changed ? ' changed' : '')+(!valid ? ' placeholder' : '')+'" style="background:'+color+'" title="'+escapeAttr(title)+'"></div>';
+    }).join("");
+    return '<div class="tutorial-face face-'+face.toLowerCase()+'"><div class="tutorial-face-grid">'+cells+'</div></div>';
+  }).join("")+'</div>';
+}
+
+function readTutorialReviews(){
+  try {
+    const value = JSON.parse(localStorage.getItem(TUTORIAL_REVIEW_KEY) || "[]");
+    return Array.isArray(value) ? value : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function saveTutorialReview(data){
+  if (!data || data.state !== "finished" || !data.input_facelets) return;
+  const reviews = readTutorialReviews();
+  const key = String(data.session_id) + ":" + data.input_facelets;
+  if (reviews.some(review => review.key === key)) return;
+  reviews.unshift({key:key, saved_at:new Date().toISOString(), data:data});
+  try {
+    localStorage.setItem(TUTORIAL_REVIEW_KEY, JSON.stringify(reviews.slice(0, 12)));
+  } catch (error) {}
+  renderTutorialReviews();
+}
+
+function renderTutorialReviews(){
+  const reviews = readTutorialReviews();
+  const host = document.getElementById("tutorialReviewList");
+  if (!reviews.length) {
+    host.innerHTML = '<div class="empty">完成一次四阶段教学后，会在当前浏览器中保留复盘记录。</div>';
+    return;
+  }
+  host.innerHTML = reviews.slice(0, 6).map((review, index) => {
+    const data = review.data || {};
+    const stages = Array.isArray(data.stages) ? data.stages : [];
+    const total = stages.reduce((sum, stage) => sum + (Number(stage.actual_ms) || 0), 0);
+    const verified = stages.length === 4 && stages.every(stage => stage.verified);
+    const replay = data.equivalent_scramble_verified
+      ? " · " + (Number(data.equivalent_scramble_moves) || 0) + "步等价打乱"
+      : " · 无可用等价打乱";
+    const date = new Date(review.saved_at).toLocaleString();
+    return '<div class="tutorial-review-item"><div><strong>'+escapeHtml(date)+'</strong><br>'+escapeHtml(verified ? "四阶段验证通过" : "存在未通过阶段")+' · '+formatTutorialMs(total)+escapeHtml(replay)+'</div><button class="btn btn-neutral" type="button" data-tutorial-review="'+index+'">查看复盘</button></div>';
+  }).join("");
 }
 
 function updateTrainingRobotFromConsole(update){
@@ -1151,6 +1842,11 @@ function handleRobotMessage(event){
 }
 
 function syncRobotPanels(){
+  const topConnection = document.getElementById("topConnection");
+  if (topConnection) {
+    topConnection.classList.toggle("online", robot.connected);
+    topConnection.textContent = robot.connected ? "机器人在线" : "机器人离线";
+  }
   const stream = document.getElementById("robotStream");
   if (stream) stream.src = robot.connected ? robot.streamSrc : "";
   const cube = document.getElementById("robotCube");
@@ -1747,7 +2443,9 @@ init();
             });
             document.getElementById('formulaDemo').addEventListener('click', function() {
                 if(isConnected) {
-                    var seq = document.getElementById('formulaDemoSequence').value;
+                    var input = document.getElementById('formulaDemoSequence');
+                    var seq = cleanFormulaForDemo(input.value);
+                    input.value = seq;
                     websocket.send('formula:' + seq);
                 }
             });
@@ -1759,8 +2457,17 @@ init();
             document.getElementById('restore').addEventListener('click', function() {
                 if(isConnected) websocket.send('restore');
             });
-            document.getElementById('resetCapture').addEventListener('click', function() {
-                if(isConnected) websocket.send('reset_capture');
+            document.getElementById('systemReset').addEventListener('click', function() {
+                if (!isConnected || !websocket) return;
+                websocket.send('system_reset');
+                colorCodeArray = Array(54).fill('');
+                colorData = Array(54).fill('rgb(128, 128, 128)');
+                hsvData = Array(54).fill().map(() => ({h:0, s:0, v:0}));
+                initCubeLayout();
+                const statusText = document.querySelector('#statusDisplay .status-text');
+                if (statusText) statusText.textContent = '正在终止并清空运行状态';
+                if (window.resetTutorialRuntimeView) window.resetTutorialRuntimeView();
+                bridgeTrainingRobot('正在终止并清空运行状态', document.getElementById('angleDisplay').textContent || '');
             });
             const cubeLayoutContainer = document.querySelector('.cube-layout-container');
             cubeLayoutContainer.addEventListener('contextmenu', function(e) {

@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "optimizer.h"
 
@@ -194,42 +195,10 @@ static void append_gear_drive_flip_sequence(char *output_sequence,
         return;
     }
 
-    const char *p = sequence;
-    char token[8];
-
-    while (*p) {
-        while (*p == ' ') {
-            p++;
-        }
-        if (!*p) {
-            break;
-        }
-
-        int len = 0;
-        while (p[len] && p[len] != ' ' && len < (int)sizeof(token) - 1) {
-            token[len] = p[len];
-            len++;
-        }
-        token[len] = '\0';
-
-        if (strcmp(token, "L+F") == 0) {
-            strcat(output_sequence, "L-F ");
-        } else if (strcmp(token, "L-F") == 0) {
-            strcat(output_sequence, "L+F ");
-        } else if (strcmp(token, "R+F") == 0) {
-            strcat(output_sequence, "R-F ");
-        } else if (strcmp(token, "R-F") == 0) {
-            strcat(output_sequence, "R+F ");
-        } else {
-            strcat(output_sequence, token);
-            strcat(output_sequence, " ");
-        }
-
-        p += len;
-        while (*p && *p != ' ') {
-            p++;
-        }
-    }
+    // Keep the proven Emm flip signs. The state-transition table is authored
+    // for these exact tokens; swapping +F/-F here desynchronizes the modeled
+    // cube orientation from the physical orientation.
+    strcat(output_sequence, sequence);
 }
 
 static bool is_gear_drive_flip_sequence_safe(const char *sequence)
@@ -452,27 +421,27 @@ static int calculate_twist_time_and_state(const int8_t state_int, const char* ac
     // 根据修饰符确定旋转类型
     if (arm_side == LEFT) {
         if (modifier == '\'') {  // 逆时针90°
-            if(os) strcat(os, "L+T ");
+            if(os) strcat(os, "L-T ");
             time_cost += other_sequence_time.rotate_90;
             l_arm = !l_arm;
         } else if (modifier == '2') {  // 180°
             if(os) strcat(os, "L*T ");
             time_cost += other_sequence_time.rotate_180;
         } else {  // 顺时针90°
-            if(os) strcat(os, "L-T ");
+            if(os) strcat(os, "L+T ");
             time_cost += other_sequence_time.rotate_90;
             l_arm = !l_arm;
         }
     } else {  // 右臂操作
         if (modifier == '\'') {  // 逆时针90°
-            if(os) strcat(os, "R+T ");
+            if(os) strcat(os, "R-T ");
             time_cost += other_sequence_time.rotate_90;
             r_arm = !r_arm;
         } else if (modifier == '2') {  // 180°
             if(os) strcat(os, "R*T ");
             time_cost += other_sequence_time.rotate_180;
         } else {  // 顺时针90°
-            if(os) strcat(os, "R-T ");
+            if(os) strcat(os, "R+T ");
             time_cost += other_sequence_time.rotate_90;
             r_arm = !r_arm;
         }
@@ -601,15 +570,25 @@ typedef struct {
 
 static bool replace_motion_subsequence(char *sequence, const char *from, const char *to)
 {
-    char rewritten[MOTION_SEQUENCE_LEN] = {0};
+    char *rewritten = heap_caps_calloc(1, MOTION_SEQUENCE_LEN,
+                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (rewritten == NULL) {
+        rewritten = heap_caps_calloc(1, MOTION_SEQUENCE_LEN, MALLOC_CAP_8BIT);
+    }
+    if (rewritten == NULL) {
+        ESP_LOGE(TAG, "DSF rewrite buffer allocation failed");
+        return false;
+    }
+
     const char *read_pos = sequence;
     bool changed = false;
 
     while (*read_pos) {
         const char *match = strstr(read_pos, from);
         if (match == NULL) {
-            if (strlen(rewritten) + strlen(read_pos) >= sizeof(rewritten)) {
+            if (strlen(rewritten) + strlen(read_pos) >= MOTION_SEQUENCE_LEN) {
                 ESP_LOGW(TAG, "DSF rewrite skipped: output too long");
+                free(rewritten);
                 return false;
             }
             strcat(rewritten, read_pos);
@@ -617,8 +596,9 @@ static bool replace_motion_subsequence(char *sequence, const char *from, const c
         }
 
         size_t prefix_len = (size_t)(match - read_pos);
-        if (strlen(rewritten) + prefix_len + strlen(to) >= sizeof(rewritten)) {
+        if (strlen(rewritten) + prefix_len + strlen(to) >= MOTION_SEQUENCE_LEN) {
             ESP_LOGW(TAG, "DSF rewrite skipped: output too long");
+            free(rewritten);
             return false;
         }
         strncat(rewritten, read_pos, prefix_len);
@@ -630,6 +610,7 @@ static bool replace_motion_subsequence(char *sequence, const char *from, const c
     if (changed) {
         strcpy(sequence, rewritten);
     }
+    free(rewritten);
     return changed;
 }
 
@@ -709,7 +690,11 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
     // 分配DP表内存（使用修改后的DPState结构）
     int dp_size = (action_count + 1) * sizeof(DPState) * MAX_DP_STATES;
     //ESP_LOGI(TAG, "分配内存 %.1f KB", dp_size/1024.0f);
-    DPState (*dp)[MAX_DP_STATES] = malloc(dp_size);
+    DPState (*dp)[MAX_DP_STATES] = heap_caps_malloc(
+        dp_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (dp == NULL) {
+        dp = heap_caps_malloc(dp_size, MALLOC_CAP_8BIT);
+    }
     if (!dp) {
         ESP_LOGE(TAG, "内存分配失败");
         return -1;
@@ -794,7 +779,11 @@ static int cube_tweak_str_time(int8_t initial_state, const char* action_str,
     // flip_sequences[flip_index].sequence最长28
     // 14+28+1=43，此处取64
     int8_t current_state = best_state;
-    char (*step_seqs)[64] = calloc(MAX_ACTIONS, sizeof(*step_seqs));
+    char (*step_seqs)[64] = heap_caps_calloc(
+        MAX_ACTIONS, sizeof(*step_seqs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (step_seqs == NULL) {
+        step_seqs = calloc(MAX_ACTIONS, sizeof(*step_seqs));
+    }
     if (step_seqs == NULL) {
         ESP_LOGE(TAG, "failed to allocate motion step buffer");
         free(dp);

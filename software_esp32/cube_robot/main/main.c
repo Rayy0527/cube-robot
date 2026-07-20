@@ -62,6 +62,8 @@ typedef enum {
     CMD_GRIPPER_STOP,
     CMD_SYSTEM_RESET,
     CMD_GRIPPER_SPIN,
+    CMD_ZDT_X_NODE3_TRAPEZOID,
+    CMD_ZDT_X_NODE3_CONFIG,
     CMD_TUTORIAL_START,
     CMD_TUTORIAL_PLAN_READY,
     CMD_TUTORIAL_NEXT_STAGE,
@@ -87,7 +89,7 @@ typedef struct{
 #define CAMERA_FLIP_SEQUANCE_1 "L1 R-F L0 R2 R+N L*F R0"
 #define CAMERA_FLIP_SEQUANCE_2 "R1 L-F R0 L2 L+N R*F L0"
 #define CAMERA_CAPTURE_STABLE_FRAMES 4
-#define EMM42_SAFE_TEST_STEP 6
+#define ZDT_X_SAFE_TEST_STEP 6
 #define LOG_COLOR_WHITE "\033[37m"
 #define LOG_COLOR_GREEN "\033[32m"
 #define LOG_COLOR_RESET "\033[0m"
@@ -301,7 +303,12 @@ static void print_gripper_shell_help(void)
     ESP_LOGI(TAG, "  gset <name> <value>");
     ESP_LOGI(TAG, "  gdump");
     ESP_LOGI(TAG, "  gstop");
-    ESP_LOGI(TAG, "  gspin <r|l> <cw|ccw>");
+    ESP_LOGI(TAG, "  gspin <r|l> <cw|ccw>  (one 360deg CD jog; gstop stops early)");
+    ESP_LOGI(TAG, "  x3trap  (X firmware CD trapezoid test: arm ID 3 +360deg then return)");
+    ESP_LOGI(TAG, "  x3cfg   (read-only: print saved X firmware configuration for arm ID 3)");
+    ESP_LOGI(TAG, "  gset arm_cd_accel|arm_cd_decel|arm_cd_speed|arm_cd_current <value>");
+    ESP_LOGI(TAG, "  gset finger_cd_accel|finger_cd_decel|finger_cd_speed|finger_cd_current <value>");
+    ESP_LOGI(TAG, "  gset arm_stall_ms|finger_contact_ms|min_progress|motion_timeout_ms <value>");
 }
 
 static const char *normalize_shell_motion_sequence(const char *sequence)
@@ -324,6 +331,26 @@ static const char *normalize_shell_motion_sequence(const char *sequence)
     return sequence;
 }
 
+static char *alloc_motion_sequence_buffer(void)
+{
+    char *buffer = heap_caps_calloc(1, MOTION_SEQUENCE_LEN,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buffer == NULL) {
+        buffer = heap_caps_calloc(1, MOTION_SEQUENCE_LEN, MALLOC_CAP_8BIT);
+    }
+    return buffer;
+}
+
+static void *calloc_psram_preferred(size_t count, size_t size)
+{
+    void *buffer = heap_caps_calloc(count, size,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buffer == NULL) {
+        buffer = calloc(count, size);
+    }
+    return buffer;
+}
+
 static bool print_formula_motion_sequence(const char *formula)
 {
     if (formula == NULL || formula[0] == '\0') {
@@ -331,15 +358,22 @@ static bool print_formula_motion_sequence(const char *formula)
         return true;
     }
 
-    char motion_sequence[MOTION_SEQUENCE_LEN] = {0};
+    char *motion_sequence = alloc_motion_sequence_buffer();
+    if (motion_sequence == NULL) {
+        ESP_LOGE(TAG, "formula conversion buffer allocation failed");
+        return true;
+    }
+
     int total_time = solution_to_motion("RU", formula, motion_sequence);
     if (total_time < 0) {
         ESP_LOGE(TAG, "formula conversion failed: %s", formula);
+        free(motion_sequence);
         return true;
     }
 
     ESP_LOGI(TAG, "[formula] formula=%s", formula);
     ESP_LOGI(TAG, "[formula] motions=%s (%dms)", motion_sequence, total_time);
+    free(motion_sequence);
     return true;
 }
 
@@ -350,16 +384,24 @@ static bool queue_formula_motion_sequence(const char *formula)
         return true;
     }
 
-    char motion_sequence[MOTION_SEQUENCE_LEN] = {0};
+    char *motion_sequence = alloc_motion_sequence_buffer();
+    if (motion_sequence == NULL) {
+        ESP_LOGE(TAG, "formula conversion buffer allocation failed");
+        return true;
+    }
+
     int total_time = solution_to_motion("RU", formula, motion_sequence);
     if (total_time < 0 || motion_sequence[0] == '\0') {
         ESP_LOGE(TAG, "formula conversion failed: %s", formula);
+        free(motion_sequence);
         return true;
     }
 
     ESP_LOGI(TAG, "[formula] execute formula=%s", formula);
     ESP_LOGI(TAG, "[formula] execute motions=%s (%dms)", motion_sequence, total_time);
-    return queue_shell_motion_sequence(motion_sequence, CMD_MOTIONS);
+    bool queued = queue_shell_motion_sequence(motion_sequence, CMD_MOTIONS);
+    free(motion_sequence);
+    return queued;
 }
 
 static const char *cfop_status_name(int status)
@@ -827,7 +869,7 @@ static bool tutorial_build_equivalent_scramble(const char normalized_facelets[55
     }
 
     char solution[SCRAMBLE_SEQUENCE_LEN] = {0};
-    Search *search = calloc(1, sizeof(Search));
+    Search *search = calloc_psram_preferred(1, sizeof(Search));
     if (search == NULL) {
         ESP_LOGE(TAG, "[tutorial] equivalent scramble failed: out of memory");
         return false;
@@ -1156,12 +1198,12 @@ static bool queue_shell_motion_sequence(const char *sequence, motion_cmd_t type)
 
 static void stop_spin_before_capture(void)
 {
-    if (!emm42_test_spin_active()) {
+    if (!zdt_x_test_spin_active()) {
         return;
     }
     gripper_request_stop();
     for (int i = 0; i < 50; i++) {
-        if (!emm42_test_spin_active()) {
+        if (!zdt_x_test_spin_active()) {
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -1500,6 +1542,12 @@ static bool handle_gripper_shell_line(const char *line)
     if (strcmp(line, "gpos") == 0) {
         motion_log_positions();
         return true;
+    }
+    if (strcmp(line, "x3trap") == 0) {
+        return enqueue_motion_cmd(CMD_ZDT_X_NODE3_TRAPEZOID);
+    }
+    if (strcmp(line, "x3cfg") == 0) {
+        return enqueue_motion_cmd(CMD_ZDT_X_NODE3_CONFIG);
     }
     if (strcmp(line, "1") == 0) {
         stop_spin_before_capture();
@@ -2309,10 +2357,11 @@ static bool check_restore_key_press(void)
 
 // -------------------------------------- 颜色识别代码 -------------------------------------- 
 static const uint8_t index_mapping[54] = {
-    2,5,8,1,4,7,0,3,6,
-    20,23,26,19,22,25,18,21,24,
-    9,10,11,12,13,14,15,16,17,
-    45,46,47,48,49,50,51,52,53,
+    // Proven camera mapping from the working Emm42 integration (e4c3bf2).
+    6,3,0,7,4,1,8,5,2,
+    47,50,53,46,49,52,45,48,51,
+    17,16,15,14,13,12,11,10,9,
+    26,25,24,23,22,21,20,19,18,
     38,41,44,37,40,43,36,39,42,
     27,28,29,30,31,32,33,34,35
 };
@@ -3071,7 +3120,7 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
 
     if (ws_pkt.len)
     {
-        buf = calloc(1, ws_pkt.len + 1);
+        buf = calloc_psram_preferred(1, ws_pkt.len + 1);
         if (buf == NULL)
         {
             ESP_LOGE(TAG, "Failed to calloc memory for buf");
@@ -3279,6 +3328,14 @@ static esp_err_t handle_ws_req(httpd_req_t *req)
         else if (strcmp((char *)ws_pkt.payload, "go_home") == 0) {
             ESP_LOGI(TAG, "web command: gh");
             enqueue_motion_cmd(CMD_GRIPPER_HOME);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "x3trap") == 0) {
+            ESP_LOGW(TAG, "web command: X firmware node 3 CD trapezoid test");
+            enqueue_motion_cmd(CMD_ZDT_X_NODE3_TRAPEZOID);
+        }
+        else if (strcmp((char *)ws_pkt.payload, "x3cfg") == 0) {
+            ESP_LOGW(TAG, "web command: read X firmware node 3 configuration");
+            enqueue_motion_cmd(CMD_ZDT_X_NODE3_CONFIG);
         }
         else if (strcmp((char *)ws_pkt.payload, "prepare_cube") == 0) {
             ESP_LOGI(TAG, "web command: reset capture then gp for cube placement");
@@ -3490,39 +3547,39 @@ void setup_servers(void) {
 // -------------------------------------- 电机控制 -------------------------------------- 
 void motion_task(void *arg) 
 {
-#if EMM42_SAFE_TEST_STEP == 1
+#if ZDT_X_SAFE_TEST_STEP == 1
     (void)arg;
-    int result = emm42_test_id_scan();
-    ESP_LOGW(TAG, "EMM42 safe test step 01 result=%d", result);
+    int result = zdt_x_test_id_scan();
+    ESP_LOGW(TAG, "ZDT_X safe test step 01 result=%d", result);
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-#elif EMM42_SAFE_TEST_STEP == 2
+#elif ZDT_X_SAFE_TEST_STEP == 2
     (void)arg;
-    int result = emm42_test_comm_health();
-    ESP_LOGW(TAG, "EMM42 safe test step 02 result=%d", result);
+    int result = zdt_x_test_comm_health();
+    ESP_LOGW(TAG, "ZDT_X safe test step 02 result=%d", result);
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-#elif EMM42_SAFE_TEST_STEP == 3
+#elif ZDT_X_SAFE_TEST_STEP == 3
     (void)arg;
-    int result = emm42_test_enable_disable();
-    ESP_LOGW(TAG, "EMM42 safe test step 03 result=%d", result);
+    int result = zdt_x_test_enable_disable();
+    ESP_LOGW(TAG, "ZDT_X safe test step 03 result=%d", result);
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-#elif EMM42_SAFE_TEST_STEP >= 4 && EMM42_SAFE_TEST_STEP <= 6
+#elif ZDT_X_SAFE_TEST_STEP >= 4 && ZDT_X_SAFE_TEST_STEP <= 6
     (void)arg;
-    bool emm42_ready = emm42_test_id_scan() == 0;
-    ESP_LOGW(TAG, "EMM42 safe test step 04 ready=%d", emm42_ready);
+    bool zdt_x_ready = zdt_x_test_id_scan() == 0;
+    ESP_LOGW(TAG, "ZDT_X safe test step 04 ready=%d", zdt_x_ready);
         if (cfg.auto_cube_detect == CUBE_DETECT_AUTO) {
-            if (emm42_ready) {
+            if (zdt_x_ready) {
                 ESP_LOGW(TAG, "AUTO_CUBE_DETECT=2: auto gh then gp before camera detection");
                 motion_reset_all();
                 if (cmd_zero() == 0) {
                     prepare_for_cube_placement("startup placement");
             } else {
-                emm42_test_disable_all();
+                zdt_x_test_disable_all();
                 atomic_store(&g_cube_clamped, false);
                 atomic_store(&g_motor_enable, false);
                 atomic_store(&g_motor_error, true);
@@ -3541,34 +3598,35 @@ void motion_task(void *arg)
             reset_robot_runtime_state();
             continue;
         }
-        if (!emm42_ready) {
-            ESP_LOGE(TAG, "Emm42 step 04 ignored command because ID scan failed.");
+        if (!zdt_x_ready) {
+            ESP_LOGE(TAG, "ZDT X step 04 ignored command because ID scan failed.");
             continue;
         }
-        if (msg.type == CMD_ENABLE_ALL && EMM42_SAFE_TEST_STEP >= 6) {
+        if (msg.type == CMD_ENABLE_ALL && ZDT_X_SAFE_TEST_STEP >= 6) {
             enable_all();
             atomic_store(&g_motor_enable, atomic_load(&g_cube_clamped));
-        } else if (msg.type == CMD_GO_HOME && EMM42_SAFE_TEST_STEP >= 6) {
+        } else if (msg.type == CMD_GO_HOME && ZDT_X_SAFE_TEST_STEP >= 6) {
             motion_reset_all();
             if (cmd_zero() == 0) {
                 atomic_store(&g_cube_clamped, false);
                 atomic_store(&g_motor_enable, false);
             } else {
-                emm42_test_disable_all();
+                zdt_x_test_disable_all();
                 atomic_store(&g_cube_clamped, false);
                 atomic_store(&g_motor_enable, false);
             }
-        } else if (msg.type == CMD_RELEASE_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
-            emm42_test_finger_release();
-            atomic_store(&g_cube_clamped, false);
-            atomic_store(&g_motor_enable, false);
-        } else if (msg.type == CMD_CLAMP_CUBE && EMM42_SAFE_TEST_STEP >= 6) {
-            if (emm42_test_finger_clamp() == 0) {
+        } else if (msg.type == CMD_RELEASE_CUBE && ZDT_X_SAFE_TEST_STEP >= 6) {
+            if (two_finger_init() == 0) {
+                atomic_store(&g_cube_clamped, false);
+                atomic_store(&g_motor_enable, false);
+            }
+        } else if (msg.type == CMD_CLAMP_CUBE && ZDT_X_SAFE_TEST_STEP >= 6) {
+            if (two_finger_clamp() == 0) {
                 atomic_store(&g_cube_clamped, true);
                 atomic_store(&g_motor_enable, true);
             }
         } else if (msg.type == CMD_DISABLE_ALL) {
-            emm42_test_disable_all();
+            zdt_x_test_disable_all();
             atomic_store(&g_cube_clamped, false);
             atomic_store(&g_motor_enable, false);
         } else if (msg.type == CMD_GRIPPER_HOME) {
@@ -3578,7 +3636,7 @@ void motion_task(void *arg)
                 atomic_store(&g_motor_enable, false);
                 two_finger_init();
             } else {
-                emm42_test_disable_all();
+                zdt_x_test_disable_all();
                 atomic_store(&g_cube_clamped, false);
                 atomic_store(&g_motor_enable, false);
             }
@@ -3613,21 +3671,27 @@ void motion_task(void *arg)
         } else if (msg.type == CMD_GRIPPER_SPIN) {
             switch (msg.arg_int) {
                 case 1:
-                    emm42_test_finger_spin(1, true);
+                    zdt_x_test_finger_spin(MOTION_NODE_RIGHT_FINGER, true);
                     break;
                 case 2:
-                    emm42_test_finger_spin(1, false);
+                    zdt_x_test_finger_spin(MOTION_NODE_RIGHT_FINGER, false);
                     break;
                 case 3:
-                    emm42_test_finger_spin(3, true);
+                    zdt_x_test_finger_spin(MOTION_NODE_LEFT_FINGER, true);
                     break;
                 case 4:
-                    emm42_test_finger_spin(3, false);
+                    zdt_x_test_finger_spin(MOTION_NODE_LEFT_FINGER, false);
                     break;
                 default:
                     ESP_LOGE(TAG, "invalid gripper spin selector=%d", msg.arg_int);
                     break;
             }
+        } else if (msg.type == CMD_ZDT_X_NODE3_TRAPEZOID) {
+            if (zdt_x_test_node3_trapezoid() != 0) {
+                ESP_LOGE(TAG, "ZDT X node 3 CD trapezoid test failed");
+            }
+        } else if (msg.type == CMD_ZDT_X_NODE3_CONFIG) {
+            (void)zdt_x_log_node3_config();
         } else if (msg.type == CMD_TUTORIAL_START) {
             tutorial_start_capture();
         } else if (msg.type == CMD_TUTORIAL_PLAN_READY) {
@@ -3678,7 +3742,7 @@ void motion_task(void *arg)
                 atomic_store(&g_flip_completed, true);
             }
         } else {
-            ESP_LOGW(TAG, "Emm42 step 04 only accepts jog, gripper debug, camera flips, direct motions, coupled motions, and disable commands.");
+            ESP_LOGW(TAG, "Unsupported motion command for the ZDT X runtime.");
         }
     }
 #endif
@@ -3852,6 +3916,14 @@ void motion_task(void *arg)
                 gripper_request_stop();
                 motion_stop_current_monitor();
                 gripper_dump_debug_state();
+                break;
+            case CMD_ZDT_X_NODE3_TRAPEZOID:
+                if (zdt_x_test_node3_trapezoid() != 0) {
+                    ESP_LOGE(TAG, "ZDT X node 3 CD trapezoid test failed");
+                }
+                break;
+            case CMD_ZDT_X_NODE3_CONFIG:
+                (void)zdt_x_log_node3_config();
                 break;
             case CMD_SYSTEM_RESET:
                 reset_robot_runtime_state();
@@ -4258,15 +4330,21 @@ static int run_solve(const char facelets[55], char *motion_sequence, int motion_
     // 魔方求解
     int64_t time_start = esp_timer_get_time();
     // 分配变量
-    Search *search = malloc(sizeof(Search));         // 用于魔方求解的结构体，约3KB
+    Search *search = calloc_psram_preferred(1, sizeof(Search)); // 用于魔方求解的结构体，约3KB
     char result[SCRAMBLE_SEQUENCE_LEN] = {0};        // 存储魔方还原公式，128B
     int try_count = 0;                               // 调用SearchNext的计数
     int shortest_try_count = 0;                      // 最短机械步骤出现在哪一次SearchNext调用
     int total_time = -1;                             // 预估的机械步骤耗时
     mechanical_score_t best_score = {.total_time = -1};
-    char *motion_temp = malloc(motion_sequence_len); // 暂存的机械步骤，1KB
+    char *motion_temp = calloc_psram_preferred(1, motion_sequence_len); // 暂存的机械步骤，1KB
     int length = 0;                                  // 魔方还原公式的长度
-    memset(search, 0, sizeof(Search));
+    if (search == NULL || motion_temp == NULL) {
+        ESP_LOGE(TAG, "solve workspace allocation failed");
+        free(search);
+        free(motion_temp);
+        motion_sequence[0] = '\0';
+        return -1;
+    }
 
     // 搜索第一个解法
     log_cube_facelets_debug(facelets);
@@ -4632,8 +4710,11 @@ static int run_scramble(char *sequence, const char *fixed_scramble,
         ESP_LOGI(TAG, "随机魔方: %s", random_cube);
         // 计算打乱公式
         char solution[SCRAMBLE_SEQUENCE_LEN] = {0};
-        Search *search = (Search *)malloc(sizeof(Search));
-        memset(search, 0, sizeof(Search));
+        Search *search = calloc_psram_preferred(1, sizeof(Search));
+        if (search == NULL) {
+            ESP_LOGE(TAG, "random scramble solver allocation failed");
+            return -1;
+        }
         int length = SearchSolution(search, solution, random_cube, 22, 10000, 20);
         free(search);
         // 计算打乱机械步骤
@@ -4852,11 +4933,17 @@ static void camera_task(void *arg)
         
         // 检查队列是否已满，如果没有满，复制一份放入队列，用于web实时预览
         if (uxQueueSpacesAvailable(jpeg_queue) != 0) {
-            jpeg_buf jpg_bug;
-            jpg_bug.buf = (uint8_t *)malloc(fb->len);
-            jpg_bug.len = fb->len;
-            memcpy(jpg_bug.buf, fb->buf, fb->len);
-            xQueueSend(jpeg_queue, &jpg_bug, 0);
+            jpeg_buf jpg_buf = {
+                .len = fb->len,
+                .buf = heap_caps_malloc(fb->len,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+            };
+            if (jpg_buf.buf != NULL) {
+                memcpy(jpg_buf.buf, fb->buf, fb->len);
+                if (xQueueSend(jpeg_queue, &jpg_buf, 0) != pdPASS) {
+                    free(jpg_buf.buf);
+                }
+            }
         }
         // 如果没有开启电机控制，不进行图像处理
         if(cfg.auto_cube_detect == CUBE_DETECT_AUTO && !atomic_load(&g_auto_start_ready)){
@@ -5308,7 +5395,7 @@ void app_main(void)
     }
     // jpeg传输队列
     jpeg_queue = xQueueCreate(2, sizeof(jpeg_buf));
-    if (motion_cmd_queue == NULL) {
+    if (jpeg_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create jpeg queue");
         return;
     }
@@ -5354,13 +5441,20 @@ void app_main(void)
             gpio_set_level(GPIO_DBG_LED, 1);
             vTaskDelay(pdMS_TO_TICKS(500));
         }
-        // 获取历史最小空闲堆
+        // Track both current headroom and the historical low-water mark.
+        size_t free_sram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t largest_sram = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         size_t min_sram = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         size_t min_psram = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
         int64_t time_now = esp_timer_get_time();
         if(time_now - time_start > 30 * 1000000){
             time_start = time_now;
-            ESP_LOGI(TAG, "历史最小剩余内存，PSRAM %.2fKB， SRAM %.2fKB", min_psram/1024.0f, min_sram/1024.0f);
+            ESP_LOGI(TAG,
+                     "heap: SRAM free=%.2fKB min=%.2fKB largest=%.2fKB; PSRAM free=%.2fKB min=%.2fKB",
+                     free_sram / 1024.0f, min_sram / 1024.0f,
+                     largest_sram / 1024.0f, free_psram / 1024.0f,
+                     min_psram / 1024.0f);
         }
     }
 }

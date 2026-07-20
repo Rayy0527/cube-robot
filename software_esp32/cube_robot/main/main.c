@@ -2363,7 +2363,7 @@ static void mount_spiffs(void)
     esp_vfs_spiffs_conf_t conf = {
         .base_path = "/spiffs",
         .partition_label = NULL,
-        .max_files = 5,
+        .max_files = 12,
         .format_if_mount_failed = true};
 
     ESP_ERROR_CHECK(esp_vfs_spiffs_register(&conf));
@@ -2422,6 +2422,57 @@ static esp_err_t send_html_file(httpd_req_t *req, const char *filename)
 static esp_err_t get_req_index_html_handler(httpd_req_t *req)
 {
     return send_html_file_with_encoding(req, "/spiffs/index.html.gz", "gzip");
+}
+
+static bool notation_asset_allowed(const char *name)
+{
+    static const char *const allowed[] = {
+        "move_face_R.png", "move_wide_R.png", "move_face_L.png", "move_wide_L.png",
+        "move_face_U.png", "move_wide_U.png", "move_face_D.png", "move_wide_D.png",
+        "move_face_F.png", "move_wide_F.png", "move_face_B.png", "move_wide_B.png",
+        "move_slice_S.png", "move_slice_M.png", "move_slice_E.png",
+        "move_turn_R2.png", "move_turn_Rp.png", "move_turn_Rp2.png",
+        "move_rotate_X.png", "move_rotate_Y.png", "move_rotate_Z.png",
+    };
+
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i) {
+        if (strcmp(name, allowed[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static esp_err_t get_req_notation_image_handler(httpd_req_t *req)
+{
+    const char *prefix = "/notation/";
+    const char *name = req->uri + strlen(prefix);
+    if (strncmp(req->uri, prefix, strlen(prefix)) != 0 || !notation_asset_allowed(name)) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Notation image not found");
+        return ESP_FAIL;
+    }
+
+    char filename[96];
+    snprintf(filename, sizeof(filename), "/spiffs/notation/%s", name);
+    FILE *fp = fopen(filename, "rb");
+    if (!fp) {
+        ESP_LOGE(TAG, "Failed to open %s", filename);
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Notation image not found");
+        return ESP_FAIL;
+    }
+
+    httpd_resp_set_type(req, "image/png");
+    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=604800");
+    char buffer[512];
+    size_t read_bytes;
+    while ((read_bytes = fread(buffer, 1, sizeof(buffer), fp)) > 0) {
+        if (httpd_resp_send_chunk(req, buffer, read_bytes) != ESP_OK) {
+            fclose(fp);
+            return ESP_FAIL;
+        }
+    }
+    fclose(fp);
+    return httpd_resp_send_chunk(req, NULL, 0);
 }
 
 static esp_err_t get_req_editor_html_handler(httpd_req_t *req) {
@@ -3382,6 +3433,7 @@ void setup_servers(void) {
     config.stack_size = 8192; // 默认4096
     config.server_port = 80;
     config.max_uri_handlers = 16;  // 增加最大URI处理程序数量
+    config.uri_match_fn = httpd_uri_match_wildcard;
     
     if (httpd_start(&camera_httpd, &config) == ESP_OK) {
         ESP_LOGI(TAG, "Main HTTP server started on port %d", config.server_port);
@@ -3394,6 +3446,14 @@ void setup_servers(void) {
             .user_ctx = NULL
         };
         httpd_register_uri_handler(camera_httpd, &uri_get);
+
+        httpd_uri_t notation_images = {
+            .uri = "/notation/*",
+            .method = HTTP_GET,
+            .handler = get_req_notation_image_handler,
+            .user_ctx = NULL
+        };
+        httpd_register_uri_handler(camera_httpd, &notation_images);
         
         httpd_uri_t ws = {
             .uri = "/ws",

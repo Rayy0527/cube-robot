@@ -32,6 +32,9 @@ software_esp32/**
 !software_esp32/**/*.html
 !software_esp32/**/*.css
 !software_esp32/**/*.js
+!software_esp32/cube_robot/web/notation/move_*.png
+software_esp32/cube_robot/web/notation/move_turn_R_prime.png
+software_esp32/cube_robot/web/notation/move_turn_R_prime2.png
 !software_esp32/**/*.json
 !software_esp32/**/*.csv
 !software_esp32/**/*.cfg

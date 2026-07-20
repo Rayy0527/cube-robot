@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>魔方机器人教学控制台</title>
 <link rel="icon" href="data:,">
 <style>
@@ -416,7 +416,16 @@ body::before {
 .tutorial-formula label { color: var(--text-muted); font-size: .78rem; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; }
 .tutorial-formula pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 54px; padding: 11px; border-radius: 9px; background: #050b12; border: 1px solid var(--border); font: 700 .86rem/1.65 "Cascadia Mono", monospace; }
 .tutorial-formula .raw-formula { color: #f8fafc; }
-.tutorial-formula .robot-formula { color: #6ee7b7; }
+.tutorial-notation-rules { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 10px; padding: 9px 11px; border: 1px solid rgba(255,159,67,.23); border-radius: 9px; background: rgba(255,159,67,.055); color: #c6d5d2; font-size: .72rem; line-height: 1.55; }
+.tutorial-notation-rules strong { color: #ffbd7c; font-family: "Cascadia Mono", monospace; }
+.tutorial-move-sequence { min-height: 206px; display: flex; gap: 10px; padding: 11px; overflow-x: auto; scroll-snap-type: x proximity; border: 1px solid var(--border); border-radius: 9px; background: #030b0d; }
+.tutorial-move-empty { width: 100%; min-height: 154px; display: grid; place-items: center; color: var(--text-muted); text-align: center; }
+.move-card { flex: 0 0 152px; display: grid; grid-template-rows: auto auto 1fr; gap: 7px; padding: 9px; scroll-snap-align: start; border: 1px solid var(--border); border-radius: 10px; background: rgba(255,255,255,.025); }
+.move-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.move-card-head strong { color: #fff; font: 900 1.05rem/1 "Cascadia Mono", monospace; }
+.move-card-head span { color: var(--text-muted); font-size: .68rem; }
+.move-card img { width: 100%; aspect-ratio: 137 / 140; display: block; object-fit: contain; border: 1px solid #dce4e5; border-radius: 5px; background: #fff; }
+.move-card p { margin: 0; color: #a8c0bb; font-size: .7rem; line-height: 1.45; text-align: center; }
 .tutorial-compare { display: grid; grid-template-columns: repeat(2, minmax(230px, 1fr)); gap: 12px; }
 .tutorial-state-box { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: rgba(4,12,14,.62); }
 .tutorial-state-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
@@ -562,9 +571,207 @@ body::before { display: none; }
 @media (max-width:1180px) { .shell{grid-template-columns:240px minmax(0,1fr)} .detail{grid-column:1/-1;position:static;max-height:none}.hero-grid{grid-template-columns:1fr}.hero-panel{display:none} }
 @media (max-width:760px) { body{padding:10px}.site-bar{top:6px}.site-nav{display:none}.brand-copy span{display:none}.connection-chip{padding:8px 10px}.hero{padding:30px 22px}.hero h1{font-size:2.5rem}.hero-strip{grid-template-columns:1fr 1fr}.shell{grid-template-columns:1fr}.sidebar{position:static;max-height:none}.console-section,.tutorial-console{padding:14px}.console-head{align-items:flex-start}.formula-section-label{display:none}.tutorial-stage-rail{grid-template-columns:1fr 1fr}.tutorial-actions .btn{flex:1 1 145px} }
 
+/* Formula notation drawer overlays the page, preserving the desktop workbench grid. */
+.notation-guide { position: fixed; top: 86px; left: 0; z-index: 180; width: min(370px, calc(100vw - 24px)); height: calc(100vh - 106px); transform: translateX(-100%); transition: transform .24s ease; }
+.notation-guide.open { transform: translateX(0); }
+.notation-guide-tab { position: absolute; left: 100%; top: 72px; width: 42px; min-height: 118px; padding: 12px 8px; border: 1px solid rgba(255,159,67,.42); border-left: 0; border-radius: 0 12px 12px 0; color: #071315; background: #ffad5c; font-weight: 900; line-height: 1.25; writing-mode: vertical-rl; cursor: pointer; box-shadow: 10px 12px 28px rgba(0,0,0,.24); }
+.notation-guide-panel { height: 100%; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-bright); border-left: 0; border-radius: 0 16px 16px 0; background: rgba(8,23,25,.98); box-shadow: 22px 24px 60px rgba(0,0,0,.42); backdrop-filter: blur(18px); }
+.notation-guide-head { display: flex; align-items: start; justify-content: space-between; gap: 14px; padding: 18px 18px 14px; border-bottom: 1px solid var(--border); }
+.notation-guide-head h2 { color: #fff; font: 900 1.15rem/1.2 "Bahnschrift", "Microsoft YaHei UI", sans-serif; }
+.notation-guide-head p { margin-top: 5px; color: var(--text-muted); font-size: .76rem; line-height: 1.5; }
+.notation-guide-close { width: 34px; height: 34px; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 9px; color: #fff; background: rgba(255,255,255,.04); cursor: pointer; }
+.notation-guide-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 14px 14px 22px; }
+.notation-group + .notation-group { margin-top: 17px; }
+.notation-group h3 { margin: 0 0 9px; color: #ffbd7c; font-size: .78rem; letter-spacing: .08em; }
+.notation-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; }
+.notation-reference-card { min-width: 0; margin: 0; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; overflow: hidden; background: #fff; }
+.notation-reference-card img { width: 100%; aspect-ratio: 137 / 140; display: block; object-fit: contain; background: #fff; }
+.notation-modifiers { margin-bottom: 17px; padding: 12px; border: 1px solid rgba(255,159,67,.25); border-radius: 10px; background: rgba(255,159,67,.055); color: #c2d2cf; font-size: .74rem; line-height: 1.75; }
+.notation-modifiers strong { color: #fff; font-family: "Cascadia Mono", monospace; }
+.notation-modifiers .counterclockwise { color: #ffbd7c; font-size: .68rem; letter-spacing: .02em; }
+.notation-guide-backdrop { display: none; }
+.move-card.is-current { border-color: #ffad5c; box-shadow: 0 0 0 2px rgba(255,173,92,.16); }
+
+/* Voice interaction stays in a narrow right-side dock so the formula workspace remains readable. */
+.voice-dock { position: fixed; top: 86px; right: 0; z-index: 178; width: 268px; height: min(640px, calc(100vh - 106px)); transform: translateX(100%); transition: transform .24s ease; }
+.voice-dock.open { transform: translateX(0); }
+.voice-dock-tab { position: absolute; right: 100%; top: 72px; width: 42px; min-height: 112px; padding: 12px 8px; border: 1px solid rgba(53,208,170,.42); border-right: 0; border-radius: 12px 0 0 12px; color: #061514; background: #35d0aa; font-weight: 900; line-height: 1.25; writing-mode: vertical-rl; cursor: pointer; box-shadow: -10px 12px 28px rgba(0,0,0,.24); }
+.voice-dock-panel { height: 100%; display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(53,208,170,.28); border-right: 0; border-radius: 16px 0 0 16px; background: rgba(7,22,24,.98); box-shadow: -22px 24px 60px rgba(0,0,0,.42); backdrop-filter: blur(18px); }
+.voice-dock-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 17px 15px 13px; border-bottom: 1px solid var(--border); }
+.voice-dock-title { display: flex; align-items: center; gap: 10px; }
+.voice-orb { position: relative; width: 30px; height: 30px; flex: 0 0 auto; border: 1px solid rgba(53,208,170,.48); border-radius: 50%; background: radial-gradient(circle, #35d0aa 0 18%, rgba(53,208,170,.16) 20% 55%, transparent 57%); }
+.voice-dock.awake .voice-orb { border-color: rgba(255,159,67,.7); background: radial-gradient(circle, #ff9f43 0 18%, rgba(255,159,67,.2) 20% 55%, transparent 57%); }
+.voice-dock.listening .voice-orb::after { content: ""; position: absolute; inset: -5px; border: 1px solid rgba(53,208,170,.46); border-radius: 50%; animation: voice-orb-pulse 1.25s ease-out infinite; }
+.voice-dock-head h2 { color: #fff; font: 900 1.02rem/1.2 "Bahnschrift", "Microsoft YaHei UI", sans-serif; }
+.voice-dock-head p { margin-top: 3px; color: var(--text-muted); font-size: .68rem; }
+.voice-dock-close { width: 32px; height: 32px; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 9px; color: #fff; background: rgba(255,255,255,.04); cursor: pointer; }
+.voice-dock-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 13px 13px 18px; }
+.voice-state { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: #bad0cb; font-size: .72rem; }
+.voice-state strong { color: #7ce6c8; font-size: .7rem; letter-spacing: .04em; }
+.voice-wave { display: flex; align-items: center; gap: 3px; height: 18px; }
+.voice-wave i { width: 3px; height: 5px; border-radius: 3px; background: #35d0aa; opacity: .38; }
+.voice-dock.listening .voice-wave i { animation: voice-wave .8s ease-in-out infinite alternate; opacity: 1; }
+.voice-wave i:nth-child(2) { animation-delay: .12s !important; }.voice-wave i:nth-child(3) { animation-delay: .24s !important; }.voice-wave i:nth-child(4) { animation-delay: .36s !important; }
+.voice-meter { display: grid; grid-template-columns: auto minmax(0,1fr) 34px; align-items: center; gap: 8px; margin: 0 0 10px; color: #8fa8a3; font-size: .66rem; }
+.voice-meter-track { height: 8px; overflow: hidden; border: 1px solid rgba(53,208,170,.18); border-radius: 999px; background: rgba(255,255,255,.055); }
+.voice-meter-fill { width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #35d0aa 0 62%, #ffbd5c 80%, #ff6b61 100%); transition: width .08s linear; }
+.voice-meter-value { color: #7ce6c8; font: 700 .64rem/1 "Cascadia Mono", monospace; text-align: right; }
+.voice-bridge-config { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 7px; margin: 0 0 10px; }
+.voice-bridge-config input { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; color: #dce8e5; background: #061113; font: 600 .66rem/1.2 "Cascadia Mono", monospace; outline: none; }
+.voice-bridge-config input:focus { border-color: rgba(53,208,170,.52); }
+.voice-bridge-config button { min-width: 52px; border: 1px solid rgba(53,208,170,.34); border-radius: 9px; color: #7ce6c8; background: rgba(53,208,170,.08); font-weight: 900; cursor: pointer; }
+.voice-listen { width: 100%; min-height: 46px; border: 1px solid rgba(53,208,170,.42); border-radius: 11px; color: #061514; background: #35d0aa; font-weight: 900; cursor: pointer; }
+.voice-listen.stop { border-color: rgba(255,112,112,.45); color: #fff; background: rgba(255,92,92,.18); }
+.voice-listen:disabled { cursor: not-allowed; filter: grayscale(.7); opacity: .55; }
+.voice-local-install { width: 100%; min-height: 38px; margin-top: 8px; border: 1px solid rgba(255,159,67,.36); border-radius: 10px; color: #ffbd7c; background: rgba(255,159,67,.075); font-weight: 800; cursor: pointer; }
+.voice-local-install[hidden] { display: none; }
+.voice-local-install:disabled { cursor: wait; opacity: .55; }
+.voice-transcript, .voice-match { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: rgba(255,255,255,.025); }
+.voice-box-label { display: block; margin-bottom: 5px; color: #78928d; font-size: .62rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.voice-transcript p { min-height: 38px; color: #d9e5e2; font-size: .78rem; line-height: 1.55; overflow-wrap: anywhere; }
+.voice-match { border-color: rgba(255,159,67,.2); }
+.voice-match.ready { border-color: rgba(53,208,170,.38); background: rgba(53,208,170,.055); }
+.voice-match strong { display: block; color: #ffbd7c; font-size: .82rem; }
+.voice-match span { display: block; margin-top: 4px; color: #9eb5b0; font-size: .68rem; line-height: 1.45; }
+.voice-manual { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 7px; margin-top: 10px; }
+.voice-manual input { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; color: #fff; background: #061113; outline: none; }
+.voice-manual input:focus { border-color: rgba(53,208,170,.5); }
+.voice-manual button, .voice-action { min-height: 38px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; color: #dce8e5; background: rgba(255,255,255,.045); font-weight: 800; cursor: pointer; }
+.voice-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 9px; }
+.voice-action.primary { border-color: rgba(53,208,170,.34); color: #7ce6c8; background: rgba(53,208,170,.08); }
+.voice-action:disabled { cursor: not-allowed; opacity: .42; }
+.voice-feedback-toggle { display: flex; align-items: center; gap: 7px; margin-top: 11px; color: #91aaa5; font-size: .69rem; cursor: pointer; }
+.voice-feedback-toggle input { accent-color: #35d0aa; }
+.voice-history { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--border); }
+.voice-history h3 { color: #ffbd7c; font-size: .7rem; letter-spacing: .06em; }
+.voice-history-list { display: grid; gap: 6px; margin-top: 7px; }
+.voice-history-item { padding: 7px 8px; border-left: 2px solid rgba(53,208,170,.45); color: #9fb6b1; background: rgba(255,255,255,.02); font-size: .66rem; line-height: 1.4; }
+.voice-note { margin-top: 11px; color: #708b85; font-size: .62rem; line-height: 1.5; }
+.voice-dock-backdrop { display: none; }
+.voice-target-highlight { scroll-margin-top: 94px; outline: 3px solid rgba(53,208,170,.8) !important; outline-offset: 5px; animation: voice-target-pulse 1s ease-in-out 3; }
+@keyframes voice-wave { from { height: 4px; } to { height: 17px; } }
+@keyframes voice-orb-pulse { from { transform: scale(.8); opacity: .9; } to { transform: scale(1.35); opacity: 0; } }
+@keyframes voice-target-pulse { 0%,100% { outline-color: rgba(53,208,170,.35); } 50% { outline-color: #35d0aa; } }
+
+@media (max-width:760px) {
+  .voice-dock { top: auto; bottom: 0; width: 100%; height: min(70vh, 590px); transform: translateY(100%); }
+  .voice-dock.open { transform: translateY(0); }
+  .voice-dock-tab { right: 12px; top: auto; bottom: 100%; width: auto; min-height: 42px; padding: 10px 15px; border-right: 1px solid rgba(53,208,170,.42); border-bottom: 0; border-radius: 11px 11px 0 0; writing-mode: horizontal-tb; }
+  .voice-dock-panel { border-right: 1px solid rgba(53,208,170,.28); border-bottom: 0; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .voice-dock-backdrop { display: block; position: fixed; inset: 0; z-index: 177; background: rgba(0,0,0,.45); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+  body.voice-dock-open .voice-dock-backdrop { opacity: 1; pointer-events: auto; }
+}
+
+/* These tablet and phone rules intentionally follow the original theme overrides. */
+@media (max-width:1100px) {
+  .shell { grid-template-columns: 1fr; }
+  .sidebar, .detail { position: static; max-height: none; }
+  .sidebar .rail-grid, .toolbar-grid, .toolbar-grid-2 { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .tutorial-body { grid-template-columns: 1fr; }
+}
+@media (max-width:760px) {
+  body { padding: 10px max(10px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+  .site-bar { gap: 8px; min-height: 52px; padding: 7px 9px; }
+  .brand-lockup { min-width: 0; }.brand-copy strong { font-size: .8rem; }.brand-mark { width: 32px; height: 32px; }
+  .connection-chip { min-width: 0; max-width: 42vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hero { padding: 26px 18px; }.hero h1 { font-size: clamp(2.05rem, 11vw, 2.75rem); }.hero p { font-size: .9rem; }
+  .hero-actions a { flex: 1 1 130px; justify-content: center; }.hero-strip { margin-top: 24px; }
+  .console-section, .tutorial-console { padding: 13px; border-radius: 16px; }
+  .console-card, .tutorial-panel, .toolbar, .detail { padding: 13px; }
+  .console-actions { grid-template-columns: repeat(2, minmax(0,1fr)); }.btn, .toggle-btn { min-height: 44px; }
+  .console-row, .console-slider, .toolbar-grid, .toolbar-grid-2 { grid-template-columns: 1fr; }
+  .video-wrapper, .cube-layout-container { aspect-ratio: 4 / 3; }
+  .tutorial-head { align-items: start; }.tutorial-status { min-width: 0; width: 100%; }
+  .tutorial-actions .btn { flex: 1 1 calc(50% - 9px); }
+  .tutorial-stage-rail { grid-template-columns: 1fr 1fr; }.tutorial-stage-chip { min-height: 70px; }
+  .tutorial-compare { grid-template-columns: 1fr; }.tutorial-net { --sticker-size: clamp(13px, 4vw, 17px); }
+  .tutorial-formula pre { overflow-x: auto; overflow-wrap: normal; }
+  .sidebar { padding: 14px; overflow: hidden; }.sidebar .rail-grid { display: flex; gap: 9px; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 5px; }.sidebar .rail-btn { min-width: 145px; scroll-snap-align: start; }
+  .card { grid-template-columns: 84px minmax(0,1fr); gap: 12px; padding: 12px; }.alg-code { display: block; max-width: 100%; overflow-x: auto; white-space: pre; }
+  .detail-preview { min-height: 200px; }
+  .notation-guide { top: auto; bottom: 0; width: 100%; height: min(72vh, 640px); transform: translateY(100%); }
+  .notation-guide.open { transform: translateY(0); }
+  .notation-guide-tab { left: 12px; right: auto; top: auto; bottom: 100%; width: auto; min-height: 42px; padding: 10px 15px; border-left: 1px solid rgba(255,159,67,.42); border-bottom: 0; border-radius: 11px 11px 0 0; writing-mode: horizontal-tb; }
+  .notation-guide-panel { border-left: 1px solid var(--border-bright); border-bottom: 0; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .notation-guide-backdrop { display: block; position: fixed; inset: 0; z-index: 179; background: rgba(0,0,0,.45); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+  body.notation-open .notation-guide-backdrop { opacity: 1; pointer-events: auto; }
+}
+@media (max-width:480px) {
+  .hero-card { padding: 12px; }.hero-card strong { font-size: 1.25rem; }
+  .tutorial-actions .btn { flex-basis: 100%; }.console-actions { grid-template-columns: 1fr; }
+  .tutorial-stage-rail { grid-template-columns: 1fr; }.tutorial-move-sequence { min-height: 188px; }.move-card { flex-basis: 140px; }
+  .notation-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .tutorial-move-sequence { margin-inline: -2px; padding: 8px; gap: 8px; }
+  .tutorial-formula pre { font-size: .78rem; line-height: 1.55; }
+}
+
 </style>
 </head>
 <body>
+<div class="notation-guide-backdrop" id="notationGuideBackdrop"></div>
+<aside class="notation-guide" id="notationGuide" aria-label="魔方公式转动方向说明">
+  <button class="notation-guide-tab" id="notationGuideToggle" type="button" aria-expanded="false">公式方向图</button>
+  <div class="notation-guide-panel">
+    <div class="notation-guide-head">
+      <div><h2>看懂公式方向</h2><p>红色箭头表示这一拍的转动方向。小写字母代表双层转动，x/y/z 代表整体转体。</p></div>
+      <button class="notation-guide-close" id="notationGuideClose" type="button" aria-label="关闭公式方向图">×</button>
+    </div>
+    <div class="notation-guide-scroll" id="notationGuideContent"></div>
+  </div>
+</aside>
+<div class="voice-dock-backdrop" id="voiceDockBackdrop"></div>
+<aside class="voice-dock" id="voiceDock" aria-label="语音交互助手">
+  <button class="voice-dock-tab" id="voiceDockToggle" type="button" aria-expanded="false">语音助手</button>
+  <div class="voice-dock-panel">
+    <div class="voice-dock-head">
+      <div class="voice-dock-title">
+        <span class="voice-orb" aria-hidden="true"></span>
+        <div><h2>语音交互助手</h2><p>唤醒后可连续对话，60 秒无语音自动锁定</p></div>
+      </div>
+      <button class="voice-dock-close" id="voiceDockClose" type="button" aria-label="关闭语音助手">×</button>
+    </div>
+    <div class="voice-dock-scroll">
+      <div class="voice-state">
+        <div><strong id="voiceStateText">连接本地语音</strong><br><span id="voiceSupportText">网页不再申请麦克风权限</span></div>
+        <div class="voice-wave" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="voice-bridge-config">
+        <input id="voiceBridgeUrl" type="text" value="http://127.0.0.1:8765" aria-label="上位机语音桥地址" placeholder="http://上位机IP:8765">
+        <button id="voiceBridgeApply" type="button">应用</button>
+      </div>
+      <div class="voice-meter" aria-label="麦克风实时音量">
+        <span>麦克风音量</span>
+        <div class="voice-meter-track"><div class="voice-meter-fill" id="voiceMeterFill"></div></div>
+        <output class="voice-meter-value" id="voiceMeterValue">0</output>
+      </div>
+      <button class="voice-listen" id="voiceListenToggle" type="button">连接本地语音</button>
+      <button class="voice-local-install" id="voiceLocalInstall" type="button" hidden>安装离线中文识别包</button>
+      <div class="voice-transcript">
+        <span class="voice-box-label">识别内容</span>
+        <p id="voiceTranscript">请先说“你好小方”或“小方小方”</p>
+      </div>
+      <div class="voice-match" id="voiceMatch">
+        <span class="voice-box-label">网页响应</span>
+        <strong id="voiceMatchTitle">等待唤醒词</strong>
+        <span id="voiceMatchDetail">唤醒后可连续执行多条命令；连续 60 秒没有语音才重新等待唤醒词。</span>
+      </div>
+      <div class="voice-manual">
+        <input id="voiceManualInput" type="text" placeholder="也可输入：下一步" aria-label="输入语音指令文本">
+        <button id="voiceManualSubmit" type="button">定位</button>
+      </div>
+      <div class="voice-actions">
+        <button class="voice-action" id="voiceManualWake" type="button">手动唤醒</button>
+        <button class="voice-action primary" id="voiceCancelWake" type="button" disabled>结束本次唤醒</button>
+      </div>
+      <label class="voice-feedback-toggle"><input id="voiceSpeakToggle" type="checkbox" checked>语音播报网页反馈</label>
+      <div class="voice-history">
+        <h3>最近识别</h3>
+        <div class="voice-history-list" id="voiceHistory"><div class="voice-history-item">暂无识别记录</div></div>
+      </div>
+      <p class="voice-note">上位机运行本地语音程序后，本机网页使用 127.0.0.1；手机或平板需填写上位机在同一网络中的 IP。请先说“你好小方”或“小方小方”，唤醒后 60 秒内可连续下达命令。</p>
+    </div>
+  </div>
+</aside>
 <div class="page">
   <header class="site-bar">
     <div class="brand-lockup">
@@ -695,8 +902,14 @@ body::before { display: none; }
         <div class="tutorial-formula">
           <label>求解器原始公式</label>
           <pre class="raw-formula" id="tutorialRawFormula">等待摄像头识别</pre>
-          <label>机器人执行公式</label>
-          <pre class="robot-formula" id="tutorialRobotFormula">等待坐标转换</pre>
+          <label>原始公式逐步转动图解</label>
+          <div class="tutorial-notation-rules" aria-label="公式记号说明">
+            <span><strong>小写字母</strong>：双层转</span>
+            <span><strong>字母</strong>：顺时针转 90°</span>
+            <span><strong>字母 + '</strong>：逆时针转 90°</span>
+            <span><strong>字母 + 2</strong>：转 180°</span>
+          </div>
+          <div class="tutorial-move-sequence" id="tutorialMoveSequence"><div class="tutorial-move-empty">等待生成公式</div></div>
         </div>
         <div class="tutorial-meta" id="tutorialMeta"></div>
       </section>
@@ -1004,6 +1217,8 @@ function init(){
   refreshFrontOptions();
   renderRails();
   render();
+  initNotationGuide();
+  initVoiceDock();
   initRobot();
   initTutorial();
 }
@@ -1435,6 +1650,831 @@ function escapeAttr(text){
   return escapeHtml(text).replace(/'/g,"&#39;");
 }
 
+const NOTATION_INFO = {
+  U:["上层 U","上层"], R:["右层 R","右层"], F:["前层 F","前层"], D:["下层 D","下层"], L:["左层 L","左层"], B:["后层 B","后层"],
+  M:["中间竖层 M","中层"], E:["中间横层 E","赤道层"], S:["中间前后层 S","站立层"],
+  x:["整颗魔方绕 R 轴","整体转体"], y:["整颗魔方绕 U 轴","整体转体"], z:["整颗魔方绕 F 轴","整体转体"],
+  u:["上方两层 u","双层"], r:["右侧两层 r","双层"], f:["前方两层 f","双层"], d:["下方两层 d","双层"], l:["左侧两层 l","双层"], b:["后方两层 b","双层"]
+};
+const NOTATION_GROUPS = [
+  ["基础面转动", ["R","U","L","F","B","D","R2","R_prime","R_prime2"]],
+  ["双层转动", ["r","u","l","f","b","d"]],
+  ["中层转动", ["M","E","S"]],
+  ["整体转体", ["x","y","z"]]
+];
+const NOTATION_REFERENCE = {
+  R:"R", r:"r", L:"L", l:"l", U:"U", u:"u", D:"D", d:"d",
+  F:"F", f:"f", B:"B", b:"b", S:"S", M:"M", E:"E",
+  R2:"R2", R_prime:"R'", R_prime2:"R'2", x:"x", y:"y", z:"z"
+};
+const NOTATION_FILES = {
+  R:"move_face_R", r:"move_wide_R", L:"move_face_L", l:"move_wide_L",
+  U:"move_face_U", u:"move_wide_U", D:"move_face_D", d:"move_wide_D",
+  F:"move_face_F", f:"move_wide_F", B:"move_face_B", b:"move_wide_B",
+  S:"move_slice_S", M:"move_slice_M", E:"move_slice_E",
+  R2:"move_turn_R2", R_prime:"move_turn_Rp", R_prime2:"move_turn_Rp2",
+  x:"move_rotate_X", y:"move_rotate_Y", z:"move_rotate_Z"
+};
+
+function parseFormulaMoves(formula){
+  const clean = String(formula || "").replace(/[()]/g, " ").replace(/2'/g, "2").replace(/\s+/g, " ").trim();
+  const moves = [];
+  clean.split(" ").forEach(part => {
+    if (!part) return;
+    const match = part.match(/^([URFDLBMESxyzurfdlb])(2|'|)?$/);
+    if (match) moves.push({face:match[1], suffix:match[2] || ""});
+  });
+  return moves;
+}
+
+function notationImageKey(move){
+  if (move.face === "R" && move.suffix === "'") return "R_prime";
+  if (move.face === "R" && move.suffix === "2") return "R2";
+  return NOTATION_REFERENCE[move.face] ? move.face : "R";
+}
+
+function notationImage(key, alt, lazy){
+  const filename = NOTATION_FILES[key] || NOTATION_FILES.R;
+  return '<img src="notation/'+encodeURIComponent(filename)+'.png" alt="'+escapeAttr(alt)+'"'+(lazy ? ' loading="lazy"' : '')+'>';
+}
+
+function renderMoveCard(move, index, compact){
+  const info = NOTATION_INFO[move.face] || ["转动", ""];
+  const imageKey = notationImageKey(move);
+  const usesExactDirection = imageKey === "R_prime" || imageKey === "R2" || !move.suffix;
+  const suffixText = move.suffix === "'"
+    ? (usesExactDirection ? "逆时针 90°" : "逆时针 90°（按图中箭头反向）")
+    : move.suffix === "2"
+      ? (usesExactDirection ? "转 180°" : "转 180°（同方向连续两次）")
+      : "顺时针 90°";
+  const token = move.face + move.suffix;
+  return '<article class="move-card" data-move-token="'+escapeAttr(token)+'">'+
+    '<div class="move-card-head"><strong>'+escapeHtml(token)+'</strong><span>'+(compact ? escapeHtml(info[1]) : "第 "+((index || 0)+1)+" 步")+'</span></div>'+
+    notationImage(imageKey, token+" 转动方向", compact)+
+    '<p>'+escapeHtml(info[0])+'<br>'+escapeHtml(suffixText)+'</p></article>';
+}
+
+function renderTutorialMoveSequence(formula){
+  const target = document.getElementById("tutorialMoveSequence");
+  if (!target) return;
+  const moves = parseFormulaMoves(formula);
+  target.innerHTML = moves.length ? moves.map((move, index) => renderMoveCard(move, index, false)).join("") : '<div class="tutorial-move-empty">本阶段无需执行动作</div>';
+}
+
+function renderNotationGuide(){
+  const target = document.getElementById("notationGuideContent");
+  if (!target) return;
+  const rules = '<div class="notation-modifiers">'+
+    '<strong>小写字母：</strong>双层转<br>'+
+    '<strong>字母：</strong>顺时针转 90°<br>'+
+    '<strong>字母 + \':</strong>逆时针转 90° <span class="counterclockwise">counterclockwise</span><br>'+
+    '<strong>字母 + 2：</strong>转 180°</div>';
+  target.innerHTML = rules + NOTATION_GROUPS.map(group =>
+    '<section class="notation-group"><h3>'+group[0]+'</h3><div class="notation-grid">'+
+    group[1].map(key => '<figure class="notation-reference-card" title="'+escapeAttr(NOTATION_REFERENCE[key])+'">'+
+      notationImage(key, NOTATION_REFERENCE[key]+" 转动方向", true)+'</figure>').join("")+
+    '</div></section>'
+  ).join("");
+}
+
+function initNotationGuide(){
+  renderNotationGuide();
+  const guide = document.getElementById("notationGuide");
+  const toggle = document.getElementById("notationGuideToggle");
+  const close = document.getElementById("notationGuideClose");
+  const backdrop = document.getElementById("notationGuideBackdrop");
+  const setOpen = open => {
+    guide.classList.toggle("open", open);
+    document.body.classList.toggle("notation-open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open && window.matchMedia("(max-width:760px)").matches) setVoiceDockOpen(false);
+  };
+  toggle.addEventListener("click", () => setOpen(!guide.classList.contains("open")));
+  close.addEventListener("click", () => setOpen(false));
+  backdrop.addEventListener("click", () => setOpen(false));
+  setOpen(false);
+}
+
+const VOICE_COMMANDS = [
+  { id:"system_reset", label:"终止全部任务", targetId:"systemReset", phrases:["紧急停止", "终止全部任务", "终止所有任务", "机器人急停", "全部停止"] },
+  { id:"tutorial_retry_prepare", label:"重试 CFOP 准备", targetId:"tutorialRetry", phrases:["重试CFOP准备", "重新准备教学", "重试教学准备", "重试准备"] },
+  { id:"tutorial_abort", label:"结束 CFOP 教学", targetId:"tutorialAbort", phrases:["退出CFOP教学", "结束CFOP教学", "终止CFOP教学", "退出教学", "结束教学"] },
+  { id:"tutorial_start", label:"开始 CFOP 教学", targetId:"tutorialStart", phrases:["开始CFOP教学", "进入CFOP教学", "开始分阶段教学", "识别并生成CFOP计划", "生成CFOP计划", "教学"] },
+  { id:"tutorial_next", label:"执行 CFOP 下一阶段", targetId:"tutorialNext", phrases:["执行下一阶段", "下一阶段", "继续教学", "继续CFOP", "执行下一步", "下一步"] },
+  { id:"enable_motors", label:"使能电机", targetId:"enableMotors", phrases:["使能所有电机", "使能电机", "开启电机", "打开电机"] },
+  { id:"disable_motors", label:"禁用电机", targetId:"disableMotors", phrases:["禁用所有电机", "禁用电机", "关闭电机", "断开电机"] },
+  { id:"go_home", label:"回零点", targetId:"goHome", phrases:["机器人回零", "回到零点", "回零点", "回零"] },
+  { id:"clamp_cube", label:"夹紧魔方", targetId:"clampCube", phrases:["夹紧魔方", "抓紧魔方", "夹紧"] },
+  { id:"release_cube", label:"松开魔方", targetId:"releaseCube", phrases:["松开魔方", "放开魔方", "松开"] },
+  { id:"prepare_cube", label:"预备放置并重置识别", targetId:"prepareCube", phrases:["准备放入魔方", "预备放置", "准备魔方", "准备动作", "准备"] },
+  { id:"reset_capture", label:"预备放置并重置识别", targetId:"prepareCube", phrases:["重置识别状态", "重新识别", "重置拍摄", "重置识别"] },
+  { id:"restore", label:"识别并复原", targetId:"restore", phrases:["识别并复原", "最短步复原", "开始还原", "还原魔方", "开始复原", "复原魔方"] },
+  { id:"formula_demo", label:"公式演示", targetId:"formulaDemo", phrases:["执行当前公式", "演示当前公式", "开始公式演示", "执行公式", "演示公式"] },
+  { id:"scramble_demo", label:"提交打乱", targetId:"scramble", phrases:["执行打乱", "提交打乱", "开始打乱", "打乱魔方", "随机打乱"] },
+  { id:"formula_library", label:"公式资料库", targetId:"formulaLibrary", navigationOnly:true, phrases:["打开公式资料库", "进入公式资料库", "打开公式库", "公式资料库", "公式库"] },
+  { id:"notation_guide", label:"公式方向图", targetId:"notationGuideToggle", phrases:["打开公式方向图", "查看公式方向图", "公式方向图", "转动方向图"] }
+];
+const VOICE_WAKE_NAMES = ["小方", "小芳", "晓方", "小房"];
+const VOICE_WAKE_PHRASES = ["你好小方", "小方小方", "你好小芳", "小芳小芳", "你好晓方", "晓方晓方", "你好小房", "小房小房"];
+const VOICE_WAKE_IDLE_MS = 60000;
+
+let voiceRecognition = null;
+let voiceRecognitionActive = false;
+let voiceRecognitionRestartTimer = null;
+let voiceRecognitionRetryDelay = 350;
+let voiceRecognitionLastError = "";
+let voiceRecognitionUsesLocal = false;
+let voiceShouldListen = false;
+let voiceSpeechActive = false;
+let voiceWakeActive = false;
+let voiceWakeIdleTimer = null;
+let voiceAudioStream = null;
+let voiceAudioContext = null;
+let voiceAnalyser = null;
+let voiceMeterFrame = null;
+let voiceMeterStarting = false;
+let voiceSelectedCommand = null;
+let voiceHighlightTimer = null;
+let voiceHistory = [];
+let voiceBridgeSource = null;
+let voiceBridgeConnected = false;
+let voiceBridgeManualDisconnect = false;
+let voiceSpeechToken = 0;
+
+function normalizeVoiceText(text){
+  return String(text || "").toLowerCase().replace(/[，。！？、,.!?;；:："'“”‘’\s]/g, "");
+}
+
+function findVoiceCommand(text){
+  const normalized = normalizeVoiceText(text);
+  let best = null;
+  VOICE_COMMANDS.forEach(command => command.phrases.forEach(phrase => {
+    const phraseKey = normalizeVoiceText(phrase);
+    if (normalized === phraseKey || normalized.includes(phraseKey)) {
+      if (!best || phraseKey.length > best.length) best = { command, length:phraseKey.length };
+    }
+  }));
+  return best ? best.command : null;
+}
+
+function setVoiceDockOpen(open){
+  const dock = document.getElementById("voiceDock");
+  const toggle = document.getElementById("voiceDockToggle");
+  if (!dock || !toggle) return;
+  dock.classList.toggle("open", open);
+  document.body.classList.toggle("voice-dock-open", open);
+  toggle.setAttribute("aria-expanded", String(open));
+  try { localStorage.setItem("cubeVoiceDockOpen", open ? "1" : "0"); } catch (error) {}
+  if (open && window.matchMedia("(max-width:760px)").matches) {
+    const guide = document.getElementById("notationGuide");
+    if (guide) guide.classList.remove("open");
+    document.body.classList.remove("notation-open");
+    const guideToggle = document.getElementById("notationGuideToggle");
+    if (guideToggle) guideToggle.setAttribute("aria-expanded", "false");
+  }
+}
+
+function updateVoiceListeningUI(message){
+  const dock = document.getElementById("voiceDock");
+  const button = document.getElementById("voiceListenToggle");
+  const stateText = document.getElementById("voiceStateText");
+  if (!dock || !button || !stateText) return;
+  dock.classList.toggle("listening", voiceShouldListen);
+  button.classList.toggle("stop", voiceShouldListen);
+  button.textContent = voiceShouldListen ? "断开本地语音" : "连接本地语音";
+  stateText.textContent = message || (voiceShouldListen ? (voiceWakeActive ? "连续对话中" : "等待唤醒词") : "本地语音未连接");
+}
+
+function setVoiceMeterLevel(level){
+  const safeLevel = Math.max(0, Math.min(100, Number(level) || 0));
+  const fill = document.getElementById("voiceMeterFill");
+  const value = document.getElementById("voiceMeterValue");
+  if (fill) fill.style.width = safeLevel + "%";
+  if (value) value.textContent = String(Math.round(safeLevel));
+}
+
+function normalizeVoiceBridgeUrl(value){
+  let url = String(value || "").trim();
+  if (!url) url = "http://127.0.0.1:8765";
+  if (!/^https?:\/\//i.test(url)) url = "http://" + url;
+  return url.replace(/\/+$/, "");
+}
+
+function getVoiceBridgeUrl(){
+  const input = document.getElementById("voiceBridgeUrl");
+  return normalizeVoiceBridgeUrl(input ? input.value : "");
+}
+
+function setVoiceBridgeMute(muted){
+  if (!voiceBridgeConnected) return Promise.resolve();
+  return fetch(getVoiceBridgeUrl() + "/mute", {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({muted:!!muted})
+  }).catch(() => {});
+}
+
+function disconnectVoiceBridge(message){
+  voiceBridgeManualDisconnect = true;
+  voiceBridgeConnected = false;
+  voiceShouldListen = false;
+  if (voiceBridgeSource) voiceBridgeSource.close();
+  voiceBridgeSource = null;
+  setVoiceMeterLevel(0);
+  updateVoiceListeningUI(message || "本地语音已断开");
+  const support = document.getElementById("voiceSupportText");
+  if (support) support.textContent = "点击连接后，网页只接收上位机识别结果";
+}
+
+function connectVoiceBridge(){
+  const input = document.getElementById("voiceBridgeUrl");
+  const support = document.getElementById("voiceSupportText");
+  const baseUrl = getVoiceBridgeUrl();
+  if (input) input.value = baseUrl;
+  try { localStorage.setItem("cubeVoiceBridgeUrl", baseUrl); } catch (error) {}
+  if (voiceBridgeSource) voiceBridgeSource.close();
+
+  voiceBridgeManualDisconnect = false;
+  voiceBridgeConnected = false;
+  voiceShouldListen = true;
+  updateVoiceListeningUI("正在连接上位机");
+  if (support) support.textContent = "正在连接 " + baseUrl;
+
+  const source = new EventSource(baseUrl + "/events");
+  voiceBridgeSource = source;
+  source.onopen = () => {
+    if (voiceBridgeSource !== source) return;
+    voiceBridgeConnected = true;
+    voiceShouldListen = true;
+    updateVoiceListeningUI();
+    if (support) support.textContent = "本地识别已接入，网页无需麦克风权限";
+  };
+  source.onmessage = event => {
+    if (voiceBridgeSource !== source) return;
+    let payload;
+    try { payload = JSON.parse(event.data); } catch (error) { return; }
+    if (payload.type === "recognition") {
+      processVoiceText(payload.text, true);
+    } else if (payload.type === "level") {
+      setVoiceMeterLevel(payload.level);
+    } else if (payload.type === "status" && payload.status === "connected") {
+      voiceBridgeConnected = true;
+      voiceShouldListen = true;
+      updateVoiceListeningUI();
+    }
+  };
+  source.onerror = () => {
+    if (voiceBridgeSource !== source || voiceBridgeManualDisconnect) return;
+    voiceBridgeConnected = false;
+    voiceShouldListen = true;
+    updateVoiceListeningUI("本地语音重连中");
+    if (support) support.textContent = "请确认上位机语音程序和桥接服务正在运行";
+  };
+}
+
+async function startVoiceMeter(){
+  if (voiceMeterStarting) return;
+  if (voiceAudioStream && voiceAudioStream.active) {
+    if (voiceAudioContext && voiceAudioContext.state === "suspended") {
+      try { await voiceAudioContext.resume(); } catch (error) {}
+    }
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const value = document.getElementById("voiceMeterValue");
+    if (value) value.textContent = "--";
+    return;
+  }
+
+  voiceMeterStarting = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video:false,
+      audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true }
+    });
+    if (!voiceShouldListen) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) {
+      stream.getTracks().forEach(track => track.stop());
+      const value = document.getElementById("voiceMeterValue");
+      if (value) value.textContent = "--";
+      return;
+    }
+    voiceAudioStream = stream;
+    voiceAudioContext = new AudioContext();
+    const source = voiceAudioContext.createMediaStreamSource(stream);
+    voiceAnalyser = voiceAudioContext.createAnalyser();
+    voiceAnalyser.fftSize = 512;
+    voiceAnalyser.smoothingTimeConstant = .72;
+    source.connect(voiceAnalyser);
+    try { await voiceAudioContext.resume(); } catch (error) {}
+
+    const samples = new Uint8Array(voiceAnalyser.fftSize);
+    const drawMeter = () => {
+      if (!voiceAnalyser || voiceAudioStream !== stream || !stream.active) return;
+      voiceAnalyser.getByteTimeDomainData(samples);
+      let energy = 0;
+      for (let index = 0; index < samples.length; index++) {
+        const sample = (samples[index] - 128) / 128;
+        energy += sample * sample;
+      }
+      const rms = Math.sqrt(energy / samples.length);
+      setVoiceMeterLevel(rms < .006 ? 0 : Math.min(100, rms * 420));
+      voiceMeterFrame = requestAnimationFrame(drawMeter);
+    };
+    drawMeter();
+  } catch (error) {
+    setVoiceMeterLevel(0);
+    const value = document.getElementById("voiceMeterValue");
+    if (value && error && error.name === "NotAllowedError") value.textContent = "禁用";
+  } finally {
+    voiceMeterStarting = false;
+  }
+}
+
+function stopVoiceMeter(){
+  if (voiceMeterFrame) cancelAnimationFrame(voiceMeterFrame);
+  voiceMeterFrame = null;
+  voiceAnalyser = null;
+  if (voiceAudioStream) voiceAudioStream.getTracks().forEach(track => track.stop());
+  voiceAudioStream = null;
+  if (voiceAudioContext) {
+    try { voiceAudioContext.close(); } catch (error) {}
+  }
+  voiceAudioContext = null;
+  setVoiceMeterLevel(0);
+}
+
+function startVoiceRecognition(){
+  if (!voiceRecognition || voiceRecognitionActive || voiceSpeechActive || !voiceShouldListen) return;
+  if (voiceRecognitionRestartTimer) {
+    clearTimeout(voiceRecognitionRestartTimer);
+    voiceRecognitionRestartTimer = null;
+  }
+  try {
+    voiceRecognition.start();
+  } catch (error) {
+    if (String(error && error.name) !== "InvalidStateError") {
+      document.getElementById("voiceSupportText").textContent = "语音识别启动失败，正在自动重试";
+      scheduleVoiceRecognitionRestart(voiceRecognitionRetryDelay);
+    }
+  }
+}
+
+function scheduleVoiceRecognitionRestart(delay){
+  if (!voiceShouldListen || voiceSpeechActive || voiceRecognitionActive) return;
+  if (voiceRecognitionRestartTimer) clearTimeout(voiceRecognitionRestartTimer);
+  voiceRecognitionRestartTimer = setTimeout(() => {
+    voiceRecognitionRestartTimer = null;
+    startVoiceRecognition();
+  }, Math.max(250, Number(delay) || 350));
+}
+
+function stopVoiceRecognition(message){
+  voiceShouldListen = false;
+  voiceSpeechActive = false;
+  voiceWakeActive = false;
+  clearVoiceWakeIdleTimer();
+  voiceSelectedCommand = null;
+  const dock = document.getElementById("voiceDock");
+  const cancelWake = document.getElementById("voiceCancelWake");
+  if (dock) dock.classList.remove("awake");
+  if (cancelWake) cancelWake.disabled = true;
+  if (voiceRecognitionRestartTimer) clearTimeout(voiceRecognitionRestartTimer);
+  voiceRecognitionRestartTimer = null;
+  voiceRecognitionLastError = "";
+  voiceRecognitionRetryDelay = 350;
+  if (voiceRecognition && voiceRecognitionActive) {
+    try { voiceRecognition.stop(); } catch (error) {}
+  }
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  stopVoiceMeter();
+  if (voiceBridgeSource) disconnectVoiceBridge(message || "本地语音已断开");
+  updateVoiceListeningUI(message || "已停止聆听");
+}
+
+function speakVoiceReply(text){
+  const toggle = document.getElementById("voiceSpeakToggle");
+  if (!toggle || !toggle.checked || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+  const resumeListening = voiceShouldListen;
+  const speechToken = ++voiceSpeechToken;
+  voiceSpeechActive = true;
+  setVoiceBridgeMute(true);
+  if (voiceRecognition && voiceRecognitionActive) {
+    try { voiceRecognition.abort(); } catch (error) {}
+  }
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "zh-CN";
+  utterance.rate = .95;
+  const finish = () => {
+    if (speechToken !== voiceSpeechToken) return;
+    voiceSpeechActive = false;
+    setVoiceBridgeMute(false);
+    if (voiceWakeActive) resetVoiceWakeIdleTimer();
+    if (resumeListening && voiceShouldListen) setTimeout(startVoiceRecognition, 250);
+  };
+  utterance.onend = finish;
+  utterance.onerror = finish;
+  window.speechSynthesis.speak(utterance);
+}
+
+function renderVoiceHistory(){
+  const target = document.getElementById("voiceHistory");
+  if (!target) return;
+  target.innerHTML = voiceHistory.length
+    ? voiceHistory.map(item => '<div class="voice-history-item"><strong>'+escapeHtml(item.text)+'</strong><br>'+escapeHtml(item.result)+'</div>').join("")
+    : '<div class="voice-history-item">暂无识别记录</div>';
+}
+
+function addVoiceHistory(text, result){
+  voiceHistory.unshift({ text:String(text || ""), result:String(result || "") });
+  voiceHistory = voiceHistory.slice(0, 5);
+  renderVoiceHistory();
+}
+
+function clearVoiceTargetHighlight(){
+  document.querySelectorAll(".voice-target-highlight").forEach(item => item.classList.remove("voice-target-highlight"));
+  if (voiceHighlightTimer) {
+    clearTimeout(voiceHighlightTimer);
+    voiceHighlightTimer = null;
+  }
+}
+
+function isVoiceWakePhrase(text){
+  const normalized = normalizeVoiceText(text);
+  if (VOICE_WAKE_NAMES.some(name => normalized.includes("你好" + name))) return true;
+  return VOICE_WAKE_NAMES.some(first => VOICE_WAKE_NAMES.some(second => normalized.includes(first + second)));
+}
+
+function clearVoiceWakeIdleTimer(){
+  if (voiceWakeIdleTimer) clearTimeout(voiceWakeIdleTimer);
+  voiceWakeIdleTimer = null;
+}
+
+function resetVoiceWakeIdleTimer(){
+  clearVoiceWakeIdleTimer();
+  if (!voiceWakeActive) return;
+  voiceWakeIdleTimer = setTimeout(() => {
+    lockVoiceAssistant(false);
+    document.getElementById("voiceSupportText").textContent = "连续 60 秒没有语音，已恢复等待唤醒词";
+    addVoiceHistory("连续会话超时", "60 秒无语音，已重新锁定");
+    speakVoiceReply("一分钟内没有听到新的语音，小方已退出连续对话。需要时请再次唤醒我。");
+  }, VOICE_WAKE_IDLE_MS);
+}
+
+function lockVoiceAssistant(preserveResult){
+  voiceWakeActive = false;
+  clearVoiceWakeIdleTimer();
+  voiceSelectedCommand = null;
+  const dock = document.getElementById("voiceDock");
+  const cancelWake = document.getElementById("voiceCancelWake");
+  if (dock) dock.classList.remove("awake");
+  if (cancelWake) cancelWake.disabled = true;
+  if (!preserveResult) {
+    document.getElementById("voiceMatch").classList.remove("ready");
+    document.getElementById("voiceMatchTitle").textContent = "等待唤醒词";
+    document.getElementById("voiceMatchDetail").textContent = "请说“你好小方”或“小方小方”，唤醒后可连续执行多条命令。";
+    document.getElementById("voiceTranscript").textContent = "请先说“你好小方”或“小方小方”";
+  }
+  updateVoiceListeningUI();
+}
+
+function activateVoiceAssistant(transcript, announce){
+  voiceWakeActive = true;
+  voiceSelectedCommand = null;
+  setVoiceDockOpen(true);
+  const dock = document.getElementById("voiceDock");
+  const cancelWake = document.getElementById("voiceCancelWake");
+  if (dock) dock.classList.add("awake");
+  if (cancelWake) cancelWake.disabled = false;
+  clearVoiceTargetHighlight();
+  document.getElementById("voiceTranscript").textContent = transcript || "你好小方";
+  document.getElementById("voiceMatch").classList.add("ready");
+  document.getElementById("voiceMatchTitle").textContent = "小方已唤醒，连续对话中";
+  document.getElementById("voiceMatchDetail").textContent = "可以连续说多条命令；连续 60 秒没有语音后才会重新锁定。";
+  addVoiceHistory(transcript || "你好小方", "已唤醒，进入连续对话");
+  updateVoiceListeningUI("连续对话中");
+  resetVoiceWakeIdleTimer();
+  if (announce !== false) speakVoiceReply("您好，魔友！请问有什么可以帮到您？");
+}
+
+function locateVoiceTarget(command){
+  const target = command && document.getElementById(command.targetId);
+  const match = document.getElementById("voiceMatch");
+  const matchTitle = document.getElementById("voiceMatchTitle");
+  const matchDetail = document.getElementById("voiceMatchDetail");
+  if (!target) {
+    voiceSelectedCommand = null;
+    match.classList.remove("ready");
+    matchTitle.textContent = "网页中未找到对应功能";
+    matchDetail.textContent = "目标控件可能尚未加载，请刷新页面后重试。";
+    return null;
+  }
+
+  voiceSelectedCommand = command;
+  clearVoiceTargetHighlight();
+  target.classList.add("voice-target-highlight");
+  target.scrollIntoView({ behavior:"smooth", block:"center", inline:"nearest" });
+  if (typeof target.focus === "function") {
+    try { target.focus({ preventScroll:true }); } catch (error) { target.focus(); }
+  }
+  voiceHighlightTimer = setTimeout(() => target.classList.remove("voice-target-highlight"), 5000);
+  const canExecute = target.tagName === "BUTTON" && !target.disabled && !command.navigationOnly;
+  match.classList.add("ready");
+  matchTitle.textContent = "正在执行：" + command.label;
+  matchDetail.textContent = command.navigationOnly ? "正在跳转到对应区域。" : "已定位对应按钮，正在交给网页原有流程执行。";
+  return { target, canExecute };
+}
+
+function executeVoiceCommand(command, transcript, announce){
+  const located = locateVoiceTarget(command);
+  if (!located) {
+    resetVoiceWakeIdleTimer();
+    addVoiceHistory(transcript, "目标控件不存在，连续对话保持有效");
+    if (announce !== false) speakVoiceReply("没有找到对应功能，您可以继续说其他指令。");
+    return;
+  }
+
+  const isNavigation = !!command.navigationOnly;
+  const canExecute = isNavigation || located.canExecute;
+  if (located.canExecute) located.target.click();
+  resetVoiceWakeIdleTimer();
+  if (canExecute) {
+    document.getElementById("voiceMatch").classList.add("ready");
+    document.getElementById("voiceMatchTitle").textContent = "已执行：" + command.label;
+    document.getElementById("voiceMatchDetail").textContent = isNavigation
+      ? "已跳转到对应区域。小方保持唤醒，可以继续说下一条命令。"
+      : "命令已交给网页原有控制流程。小方保持唤醒，可以继续说下一条命令。";
+    addVoiceHistory(transcript, "已执行“" + command.label + "”，连续对话保持有效");
+    if (announce !== false) speakVoiceReply("已执行" + command.label + "。您可以继续说下一条指令。");
+  } else {
+    document.getElementById("voiceMatch").classList.remove("ready");
+    document.getElementById("voiceMatchTitle").textContent = "当前无法执行：" + command.label;
+    document.getElementById("voiceMatchDetail").textContent = "该按钮在当前流程中不可用。小方仍保持唤醒，可以继续说其他命令。";
+    addVoiceHistory(transcript, "当前不可执行，连续对话保持有效");
+    if (announce !== false) speakVoiceReply("当前流程还不能执行这个命令，您可以继续说其他指令。");
+  }
+}
+
+function processVoiceText(text, announce){
+  const transcript = String(text || "").trim();
+  if (!transcript) return;
+  if (isVoiceWakePhrase(transcript)) {
+    activateVoiceAssistant(transcript, announce !== false);
+    return;
+  }
+
+  if (!voiceWakeActive) {
+    document.getElementById("voiceTranscript").textContent = "听到：“" + transcript + "”（等待唤醒词）";
+    return;
+  }
+  resetVoiceWakeIdleTimer();
+  setVoiceDockOpen(true);
+  document.getElementById("voiceTranscript").textContent = transcript;
+  if (["停止聆听", "关闭语音", "退出语音"].includes(normalizeVoiceText(transcript))) {
+    addVoiceHistory(transcript, "常驻语音识别已停止");
+    stopVoiceRecognition("常驻聆听已暂停");
+    return;
+  }
+  const command = findVoiceCommand(transcript);
+  if (command) {
+    executeVoiceCommand(command, transcript, announce !== false);
+    return;
+  }
+  voiceSelectedCommand = null;
+  clearVoiceTargetHighlight();
+  document.getElementById("voiceMatch").classList.remove("ready");
+  document.getElementById("voiceMatchTitle").textContent = "没有听懂，请再说一次";
+  document.getElementById("voiceMatchDetail").textContent = "本次唤醒仍然有效，可以继续说“教学”“下一步”“回零”或“打开公式库”。";
+  addVoiceHistory(transcript, "未匹配到命令，本次唤醒保持有效");
+  if (announce !== false) speakVoiceReply("我没有听懂，请再说一次。");
+}
+
+function initVoiceDock(){
+  const dock = document.getElementById("voiceDock");
+  const toggle = document.getElementById("voiceDockToggle");
+  const close = document.getElementById("voiceDockClose");
+  const backdrop = document.getElementById("voiceDockBackdrop");
+  const listen = document.getElementById("voiceListenToggle");
+  const support = document.getElementById("voiceSupportText");
+  const manualInput = document.getElementById("voiceManualInput");
+  const manualSubmit = document.getElementById("voiceManualSubmit");
+  const localInstall = document.getElementById("voiceLocalInstall");
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  let initialOpen = window.matchMedia("(min-width:1401px)").matches;
+  try {
+    const saved = localStorage.getItem("cubeVoiceDockOpen");
+    if (saved !== null) initialOpen = saved === "1";
+  } catch (error) {}
+  if (window.matchMedia("(max-width:760px)").matches) initialOpen = false;
+  setVoiceDockOpen(initialOpen);
+
+  toggle.addEventListener("click", () => setVoiceDockOpen(!dock.classList.contains("open")));
+  close.addEventListener("click", () => setVoiceDockOpen(false));
+  backdrop.addEventListener("click", () => setVoiceDockOpen(false));
+  manualSubmit.addEventListener("click", () => processVoiceText(manualInput.value, false));
+  manualInput.addEventListener("keydown", event => {
+    if (event.key === "Enter") processVoiceText(manualInput.value, false);
+  });
+  document.getElementById("voiceManualWake").addEventListener("click", () => activateVoiceAssistant("手动唤醒", true));
+  document.getElementById("voiceCancelWake").addEventListener("click", () => {
+    lockVoiceAssistant(false);
+    addVoiceHistory("手动结束", "本次唤醒已结束");
+  });
+
+  localInstall.hidden = true;
+  const bridgeInput = document.getElementById("voiceBridgeUrl");
+  const bridgeApply = document.getElementById("voiceBridgeApply");
+  try {
+    const savedBridgeUrl = localStorage.getItem("cubeVoiceBridgeUrl");
+    if (savedBridgeUrl) bridgeInput.value = savedBridgeUrl;
+  } catch (error) {}
+  bridgeApply.addEventListener("click", connectVoiceBridge);
+  bridgeInput.addEventListener("keydown", event => {
+    if (event.key === "Enter") connectVoiceBridge();
+  });
+  listen.addEventListener("click", () => {
+    if (voiceShouldListen) disconnectVoiceBridge();
+    else connectVoiceBridge();
+  });
+  support.textContent = "正在连接上位机本地语音桥";
+  updateVoiceListeningUI("正在连接上位机");
+  setTimeout(connectVoiceBridge, 250);
+
+  window.addEventListener("beforeunload", () => {
+    voiceBridgeManualDisconnect = true;
+    if (voiceBridgeSource) voiceBridgeSource.close();
+  });
+  window.addEventListener("cube-voice-text", event => processVoiceText(event.detail && event.detail.text, false));
+  window.cubeVoiceReceiveText = text => processVoiceText(text, false);
+  return;
+
+  const checkLocalRecognition = async allowInstall => {
+    if (!Recognition || typeof Recognition.available !== "function" || !voiceRecognition || !("processLocally" in voiceRecognition)) {
+      localInstall.hidden = true;
+      return "unsupported";
+    }
+    try {
+      const options = { langs:["zh-CN"], processLocally:true };
+      let availability = await Recognition.available(options);
+      if (availability === "available") {
+        voiceRecognition.processLocally = true;
+        voiceRecognitionUsesLocal = true;
+        localInstall.hidden = true;
+        support.textContent = "设备端离线中文识别已启用";
+        return availability;
+      }
+      if (availability === "downloadable" && allowInstall && typeof Recognition.install === "function") {
+        localInstall.hidden = false;
+        localInstall.disabled = true;
+        localInstall.textContent = "正在安装离线中文识别包…";
+        const installed = await Recognition.install(options);
+        if (installed) availability = await Recognition.available(options);
+        if (availability === "available") {
+          voiceRecognition.processLocally = true;
+          voiceRecognitionUsesLocal = true;
+          voiceShouldListen = true;
+          localInstall.hidden = true;
+          support.textContent = "离线中文识别安装完成，正在重新启动";
+          updateVoiceListeningUI("正在启动设备端识别");
+          if (voiceRecognitionActive) {
+            try { voiceRecognition.abort(); } catch (error) {}
+          } else {
+            startVoiceRecognition();
+          }
+          return availability;
+        }
+      }
+      voiceRecognitionUsesLocal = false;
+      voiceRecognition.processLocally = false;
+      if (availability === "downloadable") {
+        localInstall.hidden = false;
+        localInstall.disabled = false;
+        localInstall.textContent = "安装离线中文识别包";
+      } else if (availability === "downloading") {
+        localInstall.hidden = false;
+        localInstall.disabled = true;
+        localInstall.textContent = "离线中文识别包下载中…";
+        setTimeout(() => checkLocalRecognition(false), 5000);
+      } else {
+        localInstall.hidden = true;
+      }
+      return availability;
+    } catch (error) {
+      voiceRecognitionUsesLocal = false;
+      localInstall.hidden = true;
+      return "unsupported";
+    }
+  };
+
+  localInstall.addEventListener("click", () => checkLocalRecognition(true));
+
+  if (!Recognition) {
+    listen.disabled = true;
+    support.textContent = "当前浏览器不支持语音识别，请使用 Chrome 或文字测试";
+    updateVoiceListeningUI("语音不可用");
+  } else {
+    support.textContent = "准备常驻聆听，首次使用可能需要授权麦克风";
+    voiceRecognition = new Recognition();
+    voiceRecognition.lang = "zh-CN";
+    voiceRecognition.continuous = true;
+    voiceRecognition.interimResults = true;
+    voiceRecognition.maxAlternatives = 1;
+    const GrammarList = window.SpeechGrammarList || window.webkitSpeechGrammarList;
+    if (GrammarList) {
+      try {
+        const grammars = new GrammarList();
+        grammars.addFromString("#JSGF V1.0; grammar wake; public <wake> = 你好小方 | 小方小方 | 你好小芳 | 小芳小芳;", 1);
+        voiceRecognition.grammars = grammars;
+      } catch (error) {}
+    }
+    voiceRecognition.onstart = () => {
+      voiceRecognitionActive = true;
+      voiceRecognitionLastError = "";
+      voiceRecognitionRetryDelay = 350;
+      updateVoiceListeningUI();
+      support.textContent = voiceWakeActive
+        ? "连续对话中，可继续说操作指令"
+        : voiceRecognitionUsesLocal
+          ? "设备端离线识别中，请说“你好小方”或“小方小方”"
+          : "常驻聆听中，请说“你好小方”或“小方小方”";
+      startVoiceMeter();
+    };
+    voiceRecognition.onspeechstart = () => {
+      if (voiceWakeActive) resetVoiceWakeIdleTimer();
+      updateVoiceListeningUI("检测到语音");
+    };
+    voiceRecognition.onspeechend = () => updateVoiceListeningUI("正在识别");
+    voiceRecognition.onresult = event => {
+      let interim = "";
+      for (let index = event.resultIndex; index < event.results.length; index++) {
+        const text = event.results[index][0].transcript;
+        if (event.results[index].isFinal) processVoiceText(text, true);
+        else interim += text;
+      }
+      if (interim) document.getElementById("voiceTranscript").textContent = (voiceWakeActive ? "" : "正在听：") + interim + " …";
+    };
+    voiceRecognition.onerror = event => {
+      voiceRecognitionLastError = event.error || "unknown";
+      const permissionFailure = ["not-allowed", "service-not-allowed"].includes(event.error);
+      const messages = {
+        "not-allowed":"请点击“开启常驻聆听”并允许麦克风权限",
+        "service-not-allowed":"浏览器禁止使用语音服务",
+        "audio-capture":"麦克风被占用，正在关闭音量计并重试识别",
+        "network":"语音识别网络暂时异常，正在自动重连",
+        "no-speech":"没有检测到清晰语音，继续等待唤醒词",
+        "aborted":"正在恢复常驻聆听"
+      };
+      support.textContent = messages[event.error] || ("语音识别错误：" + event.error);
+      if (permissionFailure) {
+        voiceShouldListen = false;
+        lockVoiceAssistant(true);
+        updateVoiceListeningUI("等待麦克风授权");
+      } else if (event.error === "audio-capture") {
+        stopVoiceMeter();
+        voiceRecognitionRetryDelay = 700;
+      } else if (event.error === "network") {
+        voiceRecognitionRetryDelay = Math.min(5000, Math.max(1000, voiceRecognitionRetryDelay * 1.8));
+        checkLocalRecognition(false);
+      }
+    };
+    voiceRecognition.onend = () => {
+      voiceRecognitionActive = false;
+      if (voiceShouldListen && !voiceSpeechActive) {
+        const delay = voiceRecognitionLastError === "network" || voiceRecognitionLastError === "audio-capture" ? voiceRecognitionRetryDelay : 350;
+        scheduleVoiceRecognitionRestart(delay);
+      }
+      else if (!voiceSpeechActive) updateVoiceListeningUI();
+    };
+    listen.addEventListener("click", () => {
+      if (voiceShouldListen) stopVoiceRecognition();
+      else {
+        voiceShouldListen = true;
+        voiceRecognitionLastError = "";
+        voiceRecognitionRetryDelay = 350;
+        updateVoiceListeningUI("正在启动");
+        startVoiceRecognition();
+      }
+    });
+    voiceShouldListen = true;
+    updateVoiceListeningUI("正在启动常驻聆听");
+    checkLocalRecognition(false);
+    setTimeout(startVoiceRecognition, 400);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && voiceShouldListen && !voiceRecognitionActive && !voiceSpeechActive) startVoiceRecognition();
+    });
+    window.addEventListener("beforeunload", stopVoiceMeter);
+  }
+
+  window.addEventListener("cube-voice-text", event => processVoiceText(event.detail && event.detail.text, false));
+  window.cubeVoiceReceiveText = text => processVoiceText(text, false);
+}
+
 function initTutorial(){
   document.getElementById("tutorialStart").addEventListener("click", () => {
     tutorialReviewSelection = null;
@@ -1629,7 +2669,7 @@ function renderTutorial(data, reviewing){
   if (!hasPlan) {
     document.getElementById("tutorialStageTitle").textContent = stateName === "scanning" ? "正在识别与计算" : "尚未生成阶段计划";
     document.getElementById("tutorialRawFormula").textContent = "等待摄像头识别";
-    document.getElementById("tutorialRobotFormula").textContent = "等待坐标转换";
+    renderTutorialMoveSequence("");
     document.getElementById("tutorialMeta").textContent = "点击“识别并生成 CFOP 计划”后，机器人会夹紧魔方并进入现有摄像头识别流程。";
     document.getElementById("tutorialCompare").innerHTML = renderTutorialComparison("", "", safeData, "等待生成计划");
     return;
@@ -1641,7 +2681,7 @@ function renderTutorial(data, reviewing){
   const stage = stages[stageIndex];
   document.getElementById("tutorialStageTitle").textContent = (reviewing ? "复盘：" : "当前阶段：") + stage.name;
   document.getElementById("tutorialRawFormula").textContent = stage.raw_formula || "已完成，无需动作";
-  document.getElementById("tutorialRobotFormula").textContent = stage.robot_formula || "已完成，无需执行动作";
+  renderTutorialMoveSequence(stage.raw_formula || "");
   document.getElementById("tutorialMeta").innerHTML =
     "软件验证：" + (stage.verified ? "通过" : "未通过") +
     "　预计动作：" + formatTutorialMs(stage.estimated_ms) +

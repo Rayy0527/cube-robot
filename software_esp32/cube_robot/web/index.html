@@ -411,21 +411,27 @@ body::before {
 .tutorial-stage-chip.error { border-color: #ef4444; background: rgba(239,68,68,.1); }
 .tutorial-body { display: grid; grid-template-columns: minmax(0,.9fr) minmax(0,1.1fr); gap: 14px; }
 .tutorial-panel { min-width: 0; padding: 15px; border-radius: 12px; border: 1px solid var(--border); background: rgba(0,0,0,.2); }
+.tutorial-formula-panel { display: flex; flex-direction: column; }
+.tutorial-move-panel { grid-column: 1 / -1; }
 .tutorial-panel h3 { color: #fff; margin-bottom: 12px; }
 .tutorial-formula { display: grid; gap: 9px; }
 .tutorial-formula label { color: var(--text-muted); font-size: .78rem; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; }
-.tutorial-formula pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 54px; padding: 11px; border-radius: 9px; background: #050b12; border: 1px solid var(--border); font: 700 .86rem/1.65 "Cascadia Mono", monospace; }
+.tutorial-formula pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 112px; padding: 14px; border-radius: 9px; background: #050b12; border: 1px solid var(--border); font: 800 1.04rem/1.72 "Cascadia Mono", monospace; }
 .tutorial-formula .raw-formula { color: #f8fafc; }
 .tutorial-notation-rules { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 10px; padding: 9px 11px; border: 1px solid rgba(255,159,67,.23); border-radius: 9px; background: rgba(255,159,67,.055); color: #c6d5d2; font-size: .72rem; line-height: 1.55; }
 .tutorial-notation-rules strong { color: #ffbd7c; font-family: "Cascadia Mono", monospace; }
-.tutorial-move-sequence { min-height: 206px; display: flex; gap: 10px; padding: 11px; overflow-x: auto; scroll-snap-type: x proximity; border: 1px solid var(--border); border-radius: 9px; background: #030b0d; }
+.tutorial-move-sequence { min-height: 168px; display: grid; grid-template-columns: repeat(auto-fill, minmax(102px, 1fr)); gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: #030b0d; }
 .tutorial-move-empty { width: 100%; min-height: 154px; display: grid; place-items: center; color: var(--text-muted); text-align: center; }
-.move-card { flex: 0 0 152px; display: grid; grid-template-rows: auto auto 1fr; gap: 7px; padding: 9px; scroll-snap-align: start; border: 1px solid var(--border); border-radius: 10px; background: rgba(255,255,255,.025); }
+.move-card { min-width: 0; display: grid; grid-template-rows: auto auto 1fr; gap: 5px; padding: 7px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255,255,255,.025); }
 .move-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.move-card-head strong { color: #fff; font: 900 1.05rem/1 "Cascadia Mono", monospace; }
-.move-card-head span { color: var(--text-muted); font-size: .68rem; }
-.move-card img { width: 100%; aspect-ratio: 137 / 140; display: block; object-fit: contain; border: 1px solid #dce4e5; border-radius: 5px; background: #fff; }
-.move-card p { margin: 0; color: #a8c0bb; font-size: .7rem; line-height: 1.45; text-align: center; }
+.move-card-head strong { color: #fff; font: 900 .94rem/1 "Cascadia Mono", monospace; }
+.move-card-head span { color: var(--text-muted); font-size: .62rem; white-space: nowrap; }
+.move-card .notation-sprite { width: 100%; display: block; overflow: hidden; position: relative; border: 1px solid #dce4e5; border-radius: 5px; background: #fff; }
+.move-card .notation-sprite img { position: absolute; left: 0; top: 0; max-width: none; display: block; }
+.move-card p { margin: 0; color: #a8c0bb; font-size: .64rem; line-height: 1.4; text-align: center; }
+.move-card .move-direction { display: inline-block; margin-top: 2px; font-weight: 800; }
+.move-card .move-direction.counterclockwise { color: #ff8d8d; }
+.move-card .move-direction.repeat { color: #ffd28a; }
 .tutorial-compare { display: grid; grid-template-columns: repeat(2, minmax(230px, 1fr)); gap: 12px; }
 .tutorial-state-box { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: rgba(4,12,14,.62); }
 .tutorial-state-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
@@ -440,7 +446,24 @@ body::before {
 .tutorial-net .face-u { grid-area: up; }.tutorial-net .face-r { grid-area: right; }.tutorial-net .face-f { grid-area: front; }.tutorial-net .face-d { grid-area: down; }.tutorial-net .face-l { grid-area: left; }.tutorial-net .face-b { grid-area: back; }
 .tutorial-change-summary { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 28px; color: var(--text-muted); font-size: .78rem; text-align: center; }
 .tutorial-change-dot { width: 10px; height: 10px; border-radius: 3px; border: 2px solid #ff9f43; box-shadow: 0 0 7px rgba(255,159,67,.45); }
-.tutorial-meta { margin-top: 10px; color: var(--text-muted); font-size: .82rem; line-height: 1.7; }
+.tutorial-check-result { margin-top: 12px; padding: 12px; border: 1px dashed rgba(170,226,212,.18); border-radius: 11px; background: rgba(255,255,255,.018); }
+.tutorial-check-result.pending { border-color: rgba(255,159,67,.4); background: rgba(255,159,67,.055); }
+.tutorial-check-result.passed { border-style: solid; border-color: rgba(53,208,170,.45); background: rgba(53,208,170,.06); }
+.tutorial-check-result.failed { border-style: solid; border-color: rgba(255,93,93,.42); background: rgba(255,93,93,.055); }
+.tutorial-check-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+.tutorial-check-head strong { color: #f8fafc; font-size: .88rem; }
+.tutorial-check-head span { padding: 4px 8px; border-radius: 999px; color: #a8c0bb; background: rgba(255,255,255,.05); font-size: .68rem; font-weight: 900; }
+.tutorial-check-result.passed .tutorial-check-head span { color: #8df0d2; background: rgba(53,208,170,.12); }
+.tutorial-check-result.failed .tutorial-check-head span { color: #ffaaaa; background: rgba(255,93,93,.12); }
+.tutorial-check-result.pending .tutorial-check-head span { color: #ffd09d; background: rgba(255,159,67,.12); }
+.tutorial-check-message { color: #a8c0bb; font-size: .8rem; line-height: 1.65; }
+.tutorial-check-actual { margin-top: 10px; }
+.tutorial-check-actual > label { display: block; margin-bottom: 7px; color: var(--text-muted); font-size: .72rem; font-weight: 800; }
+.tutorial-recovery-choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 11px; padding-top: 10px; border-top: 1px solid rgba(255,93,93,.2); }
+.tutorial-recovery-choice strong { color: #ffd3d3; font-size: .78rem; }
+.tutorial-recovery-actions { display: flex; gap: 7px; }
+.tutorial-recovery-actions .btn { min-width: 64px; }
+.tutorial-meta { margin-top: auto; padding-top: 10px; color: var(--text-muted); font-size: .82rem; line-height: 1.7; }
 .tutorial-review-list { display: grid; gap: 8px; }
 .tutorial-review-item { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255,255,255,.025); color: var(--text-muted); font-size: .84rem; }
 .tutorial-review-item strong { color: #fff; }
@@ -581,11 +604,9 @@ body::before { display: none; }
 .notation-guide-head p { margin-top: 5px; color: var(--text-muted); font-size: .76rem; line-height: 1.5; }
 .notation-guide-close { width: 34px; height: 34px; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 9px; color: #fff; background: rgba(255,255,255,.04); cursor: pointer; }
 .notation-guide-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 14px 14px 22px; }
-.notation-group + .notation-group { margin-top: 17px; }
-.notation-group h3 { margin: 0 0 9px; color: #ffbd7c; font-size: .78rem; letter-spacing: .08em; }
-.notation-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; }
-.notation-reference-card { min-width: 0; margin: 0; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; overflow: hidden; background: #fff; }
-.notation-reference-card img { width: 100%; aspect-ratio: 137 / 140; display: block; object-fit: contain; background: #fff; }
+.notation-sheet-stack { overflow: hidden; border: 1px solid rgba(255,255,255,.16); border-radius: 10px; background: #fff; }
+.notation-sheet-stack img { width: 100%; display: block; background: #fff; }
+.notation-sheet-stack img + img { border-top: 1px solid #c7c7c7; }
 .notation-modifiers { margin-bottom: 17px; padding: 12px; border: 1px solid rgba(255,159,67,.25); border-radius: 10px; background: rgba(255,159,67,.055); color: #c2d2cf; font-size: .74rem; line-height: 1.75; }
 .notation-modifiers strong { color: #fff; font-family: "Cascadia Mono", monospace; }
 .notation-modifiers .counterclockwise { color: #ffbd7c; font-size: .68rem; letter-spacing: .02em; }
@@ -699,7 +720,7 @@ body::before { display: none; }
 @media (max-width:480px) {
   .hero-card { padding: 12px; }.hero-card strong { font-size: 1.25rem; }
   .tutorial-actions .btn { flex-basis: 100%; }.console-actions { grid-template-columns: 1fr; }
-  .tutorial-stage-rail { grid-template-columns: 1fr; }.tutorial-move-sequence { min-height: 188px; }.move-card { flex-basis: 140px; }
+  .tutorial-stage-rail { grid-template-columns: 1fr; }.tutorial-move-sequence { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); min-height: 148px; }.move-card { padding: 6px; }
   .notation-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .tutorial-move-sequence { margin-inline: -2px; padding: 8px; gap: 8px; }
   .tutorial-formula pre { font-size: .78rem; line-height: 1.55; }
@@ -713,7 +734,7 @@ body::before { display: none; }
   <button class="notation-guide-tab" id="notationGuideToggle" type="button" aria-expanded="false">公式方向图</button>
   <div class="notation-guide-panel">
     <div class="notation-guide-head">
-      <div><h2>看懂公式方向</h2><p>红色箭头表示这一拍的转动方向。小写字母代表双层转动，x/y/z 代表整体转体。</p></div>
+      <div><h2>看懂公式方向</h2><p>箭头表示这一拍的转动方向。小写字母代表双层转动，x/y/z 代表整体转体。</p></div>
       <button class="notation-guide-close" id="notationGuideClose" type="button" aria-label="关闭公式方向图">×</button>
     </div>
     <div class="notation-guide-scroll" id="notationGuideContent"></div>
@@ -838,7 +859,7 @@ body::before { display: none; }
         <div class="console-actions">
           <button id="disableMotors" class="btn btn-danger" type="button"><span>禁用电机</span></button>
           <button id="enableMotors" class="btn btn-success" type="button"><span>使能电机</span></button>
-          <button id="goHome" class="btn btn-warn" type="button"><span>回零点</span></button>
+          <button id="goHome" class="btn btn-warn" type="button" title="手臂返回已保存的平行零位，然后夹爪机械限位回零并记录 gh"><span>手臂和夹爪完整回零</span></button>
           <button id="prepareCube" class="btn btn-info" type="button" title="重置识别状态，然后进入 gp，等待放入魔方"><span>预备放置并重置识别</span></button>
           <button id="clampCube" class="btn btn-info" type="button"><span>夹紧魔方</span></button>
           <button id="releaseCube" class="btn btn-info" type="button"><span>松开魔方</span></button>
@@ -890,32 +911,39 @@ body::before { display: none; }
     </div>
     <div class="tutorial-actions">
       <button class="btn btn-success" id="tutorialStart" type="button">夹紧、识别并生成 CFOP 计划</button>
-      <button class="btn btn-warn" id="tutorialNext" type="button" disabled>执行下一阶段</button>
+      <button class="btn btn-warn" id="tutorialNext" type="button" disabled>机器人执行当前阶段</button>
+      <button class="btn btn-success" id="tutorialCheck" type="button" disabled>检查我完成的当前阶段</button>
       <button class="btn btn-info" id="tutorialRetry" type="button" disabled>重试 gc → gp</button>
       <button class="btn btn-danger" id="tutorialAbort" type="button" disabled>结束教学</button>
       <button class="btn btn-neutral" id="tutorialLive" type="button" hidden>返回当前会话</button>
     </div>
     <div class="tutorial-stage-rail" id="tutorialStageRail"></div>
     <div class="tutorial-body">
-      <section class="tutorial-panel">
+      <section class="tutorial-panel tutorial-formula-panel">
         <h3 id="tutorialStageTitle">尚未生成阶段计划</h3>
         <div class="tutorial-formula">
           <label>求解器原始公式</label>
           <pre class="raw-formula" id="tutorialRawFormula">等待摄像头识别</pre>
-          <label>原始公式逐步转动图解</label>
-          <div class="tutorial-notation-rules" aria-label="公式记号说明">
-            <span><strong>小写字母</strong>：双层转</span>
-            <span><strong>字母</strong>：顺时针转 90°</span>
-            <span><strong>字母 + '</strong>：逆时针转 90°</span>
-            <span><strong>字母 + 2</strong>：转 180°</span>
-          </div>
-          <div class="tutorial-move-sequence" id="tutorialMoveSequence"><div class="tutorial-move-empty">等待生成公式</div></div>
         </div>
         <div class="tutorial-meta" id="tutorialMeta"></div>
       </section>
       <section class="tutorial-panel">
         <h3>阶段前后状态对比</h3>
         <div class="tutorial-compare" id="tutorialCompare"><div class="empty">等待生成六面状态对比。</div></div>
+        <div class="tutorial-check-result" id="tutorialCheckResult">
+          <div class="tutorial-check-head"><strong>新手实操检查</strong><span>等待计划</span></div>
+          <div class="tutorial-check-message">生成计划并手动完成当前阶段后，可让机器人重新识别并判断是否达标。</div>
+        </div>
+      </section>
+      <section class="tutorial-panel tutorial-move-panel">
+        <h3>原始公式逐步转动图解</h3>
+        <div class="tutorial-notation-rules" aria-label="公式记号说明">
+          <span><strong>小写字母</strong>：双层转</span>
+          <span><strong>字母</strong>：顺时针转 90°</span>
+          <span><strong>字母 + '</strong>：逆时针转 90°</span>
+          <span><strong>字母 + 2</strong>：转动 180°</span>
+        </div>
+        <div class="tutorial-move-sequence" id="tutorialMoveSequence"><div class="tutorial-move-empty">等待生成公式</div></div>
       </section>
     </div>
     <section class="tutorial-panel">
@@ -1188,14 +1216,13 @@ let robot = {
   cubeLetters:Array(54).fill(""),
   streamSrc:"",
 };
-let ws = null;
-let colorTimer = null;
 let tutorialPollTimer = null;
 let tutorialData = null;
 let tutorialReviewSelection = null;
 let tutorialSelectedStage = null;
 let tutorialLastSessionId = null;
 let tutorialLastViewVersion = "";
+let tutorialRecoveryDeclinedKey = "";
 const TUTORIAL_REVIEW_KEY = "cfopTutorialReviewsV1";
 
 function buildSearchText(item){
@@ -1656,28 +1683,46 @@ const NOTATION_INFO = {
   x:["整颗魔方绕 R 轴","整体转体"], y:["整颗魔方绕 U 轴","整体转体"], z:["整颗魔方绕 F 轴","整体转体"],
   u:["上方两层 u","双层"], r:["右侧两层 r","双层"], f:["前方两层 f","双层"], d:["下方两层 d","双层"], l:["左侧两层 l","双层"], b:["后方两层 b","双层"]
 };
-const NOTATION_GROUPS = [
-  ["基础面转动", ["R","U","L","F","B","D","R2","R_prime","R_prime2"]],
-  ["双层转动", ["r","u","l","f","b","d"]],
-  ["中层转动", ["M","E","S"]],
-  ["整体转体", ["x","y","z"]]
-];
-const NOTATION_REFERENCE = {
-  R:"R", r:"r", L:"L", l:"l", U:"U", u:"u", D:"D", d:"d",
-  F:"F", f:"f", B:"B", b:"b", S:"S", M:"M", E:"E",
-  R2:"R2", R_prime:"R'", R_prime2:"R'2", x:"x", y:"y", z:"z"
+const NOTATION_SHEETS = {
+  faces:{file:"move_sf.png", width:724, height:675, alt:"单层面转动公式完整示意图"},
+  wide:{file:"move_sw.png", width:710, height:670, alt:"双层转动公式完整示意图"},
+  slices:{file:"move_ss.png", width:701, height:359, alt:"中层转动公式完整示意图"},
+  rotations:{file:"move_sr.png", width:710, height:325, alt:"整体转体公式完整示意图"}
 };
-const NOTATION_FILES = {
-  R:"move_face_R", r:"move_wide_R", L:"move_face_L", l:"move_wide_L",
-  U:"move_face_U", u:"move_wide_U", D:"move_face_D", d:"move_wide_D",
-  F:"move_face_F", f:"move_wide_F", B:"move_face_B", b:"move_wide_B",
-  S:"move_slice_S", M:"move_slice_M", E:"move_slice_E",
-  R2:"move_turn_R2", R_prime:"move_turn_Rp", R_prime2:"move_turn_Rp2",
-  x:"move_rotate_X", y:"move_rotate_Y", z:"move_rotate_Z"
+const NOTATION_CROPS = {
+  U:["faces",7,38,132,100], R:["faces",246,38,132,100], F:["faces",485,38,132,100],
+  Up:["faces",7,140,132,98], Rp:["faces",246,140,132,98], Fp:["faces",485,140,132,98],
+  U2:["faces",7,239,132,111], R2:["faces",246,239,132,111], F2:["faces",485,239,132,111],
+  D:["faces",7,355,132,102], L:["faces",246,355,132,102], B:["faces",485,355,132,102],
+  Dp:["faces",7,458,132,101], Lp:["faces",246,458,132,101], Bp:["faces",485,458,132,101],
+  D2:["faces",7,560,132,113], L2:["faces",246,560,132,113], B2:["faces",485,560,132,113],
+
+  u:["wide",5,36,133,101], r:["wide",241,36,133,101], f:["wide",477,36,132,101],
+  up:["wide",5,137,133,98], rp:["wide",241,137,133,98], fp:["wide",477,137,132,98],
+  u2:["wide",5,235,133,113], r2:["wide",241,235,133,113], f2:["wide",477,235,132,113],
+  d:["wide",5,350,133,102], l:["wide",241,350,133,102], b:["wide",477,350,132,102],
+  dp:["wide",5,452,133,100], lp:["wide",241,452,133,100], bp:["wide",477,452,132,100],
+  d2:["wide",5,552,133,117], l2:["wide",241,552,133,117], b2:["wide",477,552,132,117],
+
+  Ep:["slices",4,36,132,101], Mp:["slices",239,36,133,101], S:["slices",474,36,132,101],
+  E:["slices",4,137,132,101], M:["slices",239,137,133,101], Sp:["slices",474,137,132,101],
+  E2:["slices",4,238,132,117], M2:["slices",239,238,133,117], S2:["slices",474,238,132,117],
+
+  x:["rotations",4,36,132,96], y:["rotations",241,36,133,96], z:["rotations",477,36,133,96],
+  xp:["rotations",4,132,132,97], yp:["rotations",241,132,133,97], zp:["rotations",477,132,133,97],
+  x2:["rotations",4,229,132,96], y2:["rotations",241,229,133,96], z2:["rotations",477,229,133,96]
 };
 
 function parseFormulaMoves(formula){
-  const clean = String(formula || "").replace(/[()]/g, " ").replace(/2'/g, "2").replace(/\s+/g, " ").trim();
+  // CFOP raw output can begin with a PLL case name such as "R perm b".
+  // That label is explanatory text, not two moves R and b.
+  const clean = String(formula || "").split(/\r?\n/)
+    .filter(line => !/\bperm\b/i.test(line))
+    .join(" ")
+    .replace(/[()]/g, " ")
+    .replace(/2'/g, "2")
+    .replace(/\s+/g, " ")
+    .trim();
   const moves = [];
   clean.split(" ").forEach(part => {
     if (!part) return;
@@ -1688,30 +1733,38 @@ function parseFormulaMoves(formula){
 }
 
 function notationImageKey(move){
-  if (move.face === "R" && move.suffix === "'") return "R_prime";
-  if (move.face === "R" && move.suffix === "2") return "R2";
-  return NOTATION_REFERENCE[move.face] ? move.face : "R";
+  const suffix = move.suffix === "'" ? "p" : move.suffix;
+  const key = move.face + suffix;
+  return NOTATION_CROPS[key] ? key : "R";
 }
 
 function notationImage(key, alt, lazy){
-  const filename = NOTATION_FILES[key] || NOTATION_FILES.R;
-  return '<img src="notation/'+encodeURIComponent(filename)+'.png" alt="'+escapeAttr(alt)+'"'+(lazy ? ' loading="lazy"' : '')+'>';
+  const crop = NOTATION_CROPS[key] || NOTATION_CROPS.R;
+  const sheet = NOTATION_SHEETS[crop[0]];
+  const imageWidth = sheet.width / crop[3] * 100;
+  const translateX = crop[1] / sheet.width * 100;
+  const translateY = crop[2] / sheet.height * 100;
+  return '<div class="notation-sprite" style="aspect-ratio:'+crop[3]+' / '+crop[4]+'">'+
+    '<img src="notation/'+encodeURIComponent(sheet.file)+'" alt="'+escapeAttr(alt)+'"'+
+    (lazy ? ' loading="lazy"' : '')+
+    ' style="width:'+imageWidth.toFixed(5)+'%;transform:translate(-'+translateX.toFixed(5)+'%,-'+translateY.toFixed(5)+'%)">'+
+    '</div>';
 }
 
 function renderMoveCard(move, index, compact){
   const info = NOTATION_INFO[move.face] || ["转动", ""];
   const imageKey = notationImageKey(move);
-  const usesExactDirection = imageKey === "R_prime" || imageKey === "R2" || !move.suffix;
-  const suffixText = move.suffix === "'"
-    ? (usesExactDirection ? "逆时针 90°" : "逆时针 90°（按图中箭头反向）")
-    : move.suffix === "2"
-      ? (usesExactDirection ? "转 180°" : "转 180°（同方向连续两次）")
-      : "顺时针 90°";
+  const isCounterclockwise = move.suffix === "'";
+  const directionText = isCounterclockwise
+    ? "逆时针 90°"
+    : move.suffix === "2" ? "转动 180°" : "顺时针 90°";
+  const directionClass = isCounterclockwise ? " counterclockwise" : move.suffix === "2" ? " repeat" : "";
   const token = move.face + move.suffix;
+  const stepLabel = compact ? info[1] : "第 " + ((index || 0) + 1) + " 步";
   return '<article class="move-card" data-move-token="'+escapeAttr(token)+'">'+
-    '<div class="move-card-head"><strong>'+escapeHtml(token)+'</strong><span>'+(compact ? escapeHtml(info[1]) : "第 "+((index || 0)+1)+" 步")+'</span></div>'+
+    '<div class="move-card-head"><strong>'+escapeHtml(token)+'</strong><span>'+escapeHtml(stepLabel)+'</span></div>'+
     notationImage(imageKey, token+" 转动方向", compact)+
-    '<p>'+escapeHtml(info[0])+'<br>'+escapeHtml(suffixText)+'</p></article>';
+    '<p>'+escapeHtml(info[0])+'<br><span class="move-direction'+directionClass+'">'+escapeHtml(directionText)+'</span></p></article>';
 }
 
 function renderTutorialMoveSequence(formula){
@@ -1729,12 +1782,13 @@ function renderNotationGuide(){
     '<strong>字母：</strong>顺时针转 90°<br>'+
     '<strong>字母 + \':</strong>逆时针转 90° <span class="counterclockwise">counterclockwise</span><br>'+
     '<strong>字母 + 2：</strong>转 180°</div>';
-  target.innerHTML = rules + NOTATION_GROUPS.map(group =>
-    '<section class="notation-group"><h3>'+group[0]+'</h3><div class="notation-grid">'+
-    group[1].map(key => '<figure class="notation-reference-card" title="'+escapeAttr(NOTATION_REFERENCE[key])+'">'+
-      notationImage(key, NOTATION_REFERENCE[key]+" 转动方向", true)+'</figure>').join("")+
-    '</div></section>'
-  ).join("");
+  const order = ["faces","wide","slices","rotations"];
+  target.innerHTML = rules + '<div class="notation-sheet-stack" aria-label="完整魔方公式方向参考图">'+
+    order.map(key => {
+      const sheet = NOTATION_SHEETS[key];
+      return '<img src="notation/'+encodeURIComponent(sheet.file)+'" alt="'+escapeAttr(sheet.alt)+'" loading="lazy">';
+    }).join("")+
+    '</div>';
 }
 
 function initNotationGuide(){
@@ -1761,9 +1815,10 @@ const VOICE_COMMANDS = [
   { id:"tutorial_abort", label:"结束 CFOP 教学", targetId:"tutorialAbort", phrases:["退出CFOP教学", "结束CFOP教学", "终止CFOP教学", "退出教学", "结束教学"] },
   { id:"tutorial_start", label:"开始 CFOP 教学", targetId:"tutorialStart", phrases:["开始CFOP教学", "进入CFOP教学", "开始分阶段教学", "识别并生成CFOP计划", "生成CFOP计划", "教学"] },
   { id:"tutorial_next", label:"执行 CFOP 下一阶段", targetId:"tutorialNext", phrases:["执行下一阶段", "下一阶段", "继续教学", "继续CFOP", "执行下一步", "下一步"] },
+  { id:"tutorial_check", label:"检查 CFOP 当前阶段", targetId:"tutorialCheck", phrases:["检查当前阶段", "检查本阶段", "检查这一步", "检查是否正确", "检查魔方"] },
   { id:"enable_motors", label:"使能电机", targetId:"enableMotors", phrases:["使能所有电机", "使能电机", "开启电机", "打开电机"] },
   { id:"disable_motors", label:"禁用电机", targetId:"disableMotors", phrases:["禁用所有电机", "禁用电机", "关闭电机", "断开电机"] },
-  { id:"go_home", label:"回零点", targetId:"goHome", phrases:["机器人回零", "回到零点", "回零点", "回零"] },
+  { id:"go_home", label:"手臂和夹爪完整回零", targetId:"goHome", phrases:["手臂回平行位", "回到平行位", "机器人回零", "完整回零", "回到零点", "回零点", "回零"] },
   { id:"clamp_cube", label:"夹紧魔方", targetId:"clampCube", phrases:["夹紧魔方", "抓紧魔方", "夹紧"] },
   { id:"release_cube", label:"松开魔方", targetId:"releaseCube", phrases:["松开魔方", "放开魔方", "松开"] },
   { id:"prepare_cube", label:"预备放置并重置识别", targetId:"prepareCube", phrases:["准备放入魔方", "预备放置", "准备魔方", "准备动作", "准备"] },
@@ -2479,6 +2534,7 @@ function initTutorial(){
   document.getElementById("tutorialStart").addEventListener("click", () => {
     tutorialReviewSelection = null;
     tutorialSelectedStage = null;
+    tutorialRecoveryDeclinedKey = "";
     document.getElementById("tutorialStart").disabled = true;
     document.getElementById("tutorialStatus").textContent = "正在夹紧魔方，夹紧成功后开始识别";
     sendTutorialCommand("tutorial_start");
@@ -2490,6 +2546,38 @@ function initTutorial(){
       renderTutorial(tutorialData);
     }
     sendTutorialCommand("tutorial_next");
+  });
+  document.getElementById("tutorialCheck").addEventListener("click", () => {
+    tutorialRecoveryDeclinedKey = "";
+    const stage = Number(tutorialData && tutorialData.current_stage);
+    if (Number.isInteger(stage) && stage >= 0 && stage < 4) {
+      tutorialSelectedStage = stage;
+      renderTutorial(tutorialData);
+    }
+    sendTutorialCommand("tutorial_check");
+  });
+  document.getElementById("tutorialCheckResult").addEventListener("click", event => {
+    const button = event.target.closest("[data-tutorial-recovery]");
+    if (!button || button.disabled) return;
+    const action = button.dataset.tutorialRecovery;
+    const stageIndex = Number(tutorialData && tutorialData.current_stage);
+    const stage = tutorialData && Array.isArray(tutorialData.stages)
+      ? tutorialData.stages[stageIndex]
+      : null;
+    if (action === "yes") {
+      button.disabled = true;
+      document.getElementById("tutorialStatus").textContent = "正在夹紧、重新识别并完整复原魔方";
+      sendTutorialCommand("tutorial_recover");
+      return;
+    }
+    if (action === "no" && stage) {
+      tutorialRecoveryDeclinedKey = [
+        tutorialData.session_id,
+        stageIndex,
+        stage.learner_facelets || ""
+      ].join(":");
+      renderTutorial(tutorialData);
+    }
   });
   document.getElementById("tutorialRetry").addEventListener("click", () => sendTutorialCommand("tutorial_retry_prepare"));
   document.getElementById("tutorialAbort").addEventListener("click", () => sendTutorialCommand("tutorial_abort"));
@@ -2536,11 +2624,10 @@ function initTutorial(){
 }
 
 function sendTutorialCommand(command){
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
+  if (!window.sendRobotCommand || !window.sendRobotCommand(command)) {
     document.getElementById("tutorialStatus").textContent = "机器人未连接";
     return;
   }
-  ws.send(command);
   setTimeout(pollTutorial, 80);
   setTimeout(pollTutorial, 320);
 }
@@ -2553,7 +2640,14 @@ function tutorialViewVersion(data){
     data && data.current_stage,
     data && data.completed_stages,
     data && data.input_facelets,
-    stages.map(stage => [stage.robot_formula || "", stage.actual_ms || 0].join(":" )).join("|")
+    stages.map(stage => [
+      stage.robot_formula || "",
+      stage.actual_ms || 0,
+      stage.learner_checked ? 1 : 0,
+      stage.learner_passed ? 1 : 0,
+      stage.learner_facelets || "",
+      stage.learner_check_message || ""
+    ].join(":")).join("|")
   ].join(";");
 }
 
@@ -2594,6 +2688,7 @@ async function pollTutorial(){
       tutorialLastSessionId = tutorialData.session_id;
       tutorialSelectedStage = null;
       tutorialLastViewVersion = "";
+      tutorialRecoveryDeclinedKey = "";
     }
     saveTutorialReview(tutorialData);
     if (!tutorialReviewSelection) {
@@ -2612,6 +2707,9 @@ function tutorialStateText(data){
     plan_ready:"计划已生成，等待执行 " + stageName,
     stage_running:"正在执行 " + stageName,
     stage_complete:stageName + " 等待手动开始",
+    stage_checking:"正在重新识别并检查 " + stageName,
+    recovering:"正在夹紧、识别并完整复原魔方",
+    recovered:"魔方已完整复原，可以开始新的教学",
     finished:"四阶段执行完成，可查看复盘",
     aborted:"教学已结束",
   };
@@ -2623,9 +2721,10 @@ function renderTutorial(data, reviewing){
   const safeData = data || {state:"idle", current_stage:0, completed_stages:0, stages:[]};
   const stages = Array.isArray(safeData.stages) ? safeData.stages : [];
   const stateName = safeData.state || "idle";
-  const hasPlan = Boolean(safeData.input_facelets && stages.length === 4);
-  const active = ["scanning","plan_ready","stage_running","stage_complete","error"].includes(stateName);
+  const hasPlan = hasTutorialPlan(safeData);
+  const active = ["scanning","plan_ready","stage_running","stage_complete","stage_checking","recovering","error"].includes(stateName);
   const canNext = !reviewing && ["plan_ready","stage_complete"].includes(stateName) && safeData.current_stage < 4;
+  const canCheck = !reviewing && robot.connected && ["plan_ready","stage_complete"].includes(stateName) && safeData.current_stage < 4;
   const equivalentScramble = String(safeData.console_scramble || safeData.equivalent_scramble || "").trim();
   const scrambleVerified = Boolean(safeData.equivalent_scramble_verified);
   const scrambleMoves = Number(safeData.equivalent_scramble_moves) || 0;
@@ -2643,15 +2742,19 @@ function renderTutorial(data, reviewing){
   document.getElementById("tutorialStatus").textContent = reviewing ? "复盘记录" : tutorialStateText(safeData);
   document.getElementById("tutorialStart").disabled = Boolean(reviewing) || !robot.connected || active;
   document.getElementById("tutorialNext").disabled = !canNext;
+  document.getElementById("tutorialCheck").disabled = !canCheck;
   document.getElementById("tutorialRetry").disabled = Boolean(reviewing) || stateName !== "error" || safeData.pending_prepare_stage < 0;
   document.getElementById("tutorialAbort").disabled = Boolean(reviewing) || !active;
   document.getElementById("tutorialLive").hidden = !reviewing;
   if (canNext && stages[safeData.current_stage]) {
     const next = stages[safeData.current_stage];
-    document.getElementById("tutorialNext").textContent = next.empty ? "确认 " + next.name + " 已完成" : "执行 " + next.name;
+    document.getElementById("tutorialNext").textContent = next.empty ? "确认 " + next.name + " 已完成" : "机器人执行 " + next.name;
   } else {
-    document.getElementById("tutorialNext").textContent = "执行下一阶段";
+    document.getElementById("tutorialNext").textContent = "机器人执行当前阶段";
   }
+  document.getElementById("tutorialCheck").textContent = canCheck && stages[safeData.current_stage]
+    ? "检查我完成的 " + stages[safeData.current_stage].name
+    : stateName === "stage_checking" ? "正在检查本阶段" : "检查我完成的当前阶段";
 
   const rail = document.getElementById("tutorialStageRail");
   const defaultNames = ["Cross","F2L","OLL","PLL"];
@@ -2662,7 +2765,11 @@ function renderTutorial(data, reviewing){
     const selected = tutorialSelectedStage === index;
     const error = stateName === "error" && current;
     const className = "tutorial-stage-chip" + (complete ? " complete" : current || selected ? " active" : "") + (error ? " error" : "");
-    const detail = complete ? "已完成" : current && stateName === "stage_running" ? "执行中" : stage.verified ? "软件验证通过" : "等待计划";
+    const detail = stage.learner_checked
+      ? (stage.learner_passed ? "新手检查通过" : "新手检查未通过")
+      : current && stateName === "stage_checking"
+        ? "识别检查中"
+        : complete ? "已完成" : current && stateName === "stage_running" ? "执行中" : stage.verified ? "软件验证通过" : "等待计划";
     return '<button type="button" class="'+className+'" data-tutorial-stage="'+index+'"><strong>'+(index + 1)+'. '+escapeHtml(stage.name || name)+'</strong><span>'+escapeHtml(detail)+'</span></button>';
   }).join("");
 
@@ -2672,6 +2779,7 @@ function renderTutorial(data, reviewing){
     renderTutorialMoveSequence("");
     document.getElementById("tutorialMeta").textContent = "点击“识别并生成 CFOP 计划”后，机器人会夹紧魔方并进入现有摄像头识别流程。";
     document.getElementById("tutorialCompare").innerHTML = renderTutorialComparison("", "", safeData, "等待生成计划");
+    renderTutorialLearnerCheck({}, safeData, -1, Boolean(reviewing));
     return;
   }
 
@@ -2694,6 +2802,63 @@ function renderTutorial(data, reviewing){
   document.getElementById("tutorialCompare").innerHTML = renderTutorialComparison(
     stageFacelets.before, stageFacelets.after, safeData, stage.name
   );
+  renderTutorialLearnerCheck(stage, safeData, stageIndex, Boolean(reviewing));
+}
+
+function renderTutorialLearnerCheck(stage, data, stageIndex, reviewing){
+  const host = document.getElementById("tutorialCheckResult");
+  if (!host) return;
+  const stageName = stage && stage.name ? stage.name : "当前阶段";
+  const checking = data && data.state === "stage_checking" &&
+    Number(data.checking_stage) === stageIndex;
+  const checked = Boolean(stage && stage.learner_checked);
+  const passed = checked && Boolean(stage.learner_passed);
+  const actual = normalizeTutorialFacelets(stage && stage.learner_facelets);
+  const message = String(stage && stage.learner_check_message || "").trim();
+  const current = data && Number(data.current_stage) === stageIndex;
+  const recoveryKey = [
+    data && data.session_id,
+    stageIndex,
+    stage && stage.learner_facelets || ""
+  ].join(":");
+  const recoveryDeclined = tutorialRecoveryDeclinedKey === recoveryKey;
+  const canOfferRecovery = checked && !passed && !reviewing && current &&
+    ["plan_ready","stage_complete"].includes(String(data && data.state || ""));
+
+  host.className = "tutorial-check-result";
+  if (checking) {
+    host.classList.add("pending");
+    host.innerHTML = '<div class="tutorial-check-head"><strong>'+escapeHtml(stageName)+' 实操检查</strong><span>识别中</span></div>'+
+      '<div class="tutorial-check-message">机器人正在采集六面颜色并按 '+escapeHtml(stageName)+' 的完成条件进行判断，本次不会重新求解或执行公式。</div>';
+    return;
+  }
+  if (checked) {
+    host.classList.add(passed ? "passed" : "failed");
+    const recoveryChoice = canOfferRecovery
+      ? recoveryDeclined
+        ? '<div class="tutorial-recovery-choice"><strong>已选择暂不自动复原，您可以继续手动修正后再次检查。</strong></div>'
+        : '<div class="tutorial-recovery-choice"><strong>是否需要机器人帮您完整复原魔方？</strong><div class="tutorial-recovery-actions"><button class="btn btn-success" type="button" data-tutorial-recovery="yes">是</button><button class="btn btn-neutral" type="button" data-tutorial-recovery="no">否</button></div></div>'
+      : "";
+    host.innerHTML = '<div class="tutorial-check-head"><strong>'+escapeHtml(stageName)+' 实操检查</strong><span>'+(passed ? "检查通过" : "尚未达标")+'</span></div>'+
+      '<div class="tutorial-check-message">'+escapeHtml(message || (passed ? "当前阶段已正确完成。" : "当前状态还没有满足本阶段目标。"))+'</div>'+
+      (actual ? '<div class="tutorial-check-actual"><label>机器人本次识别到的实际状态 · 固定白底绿前</label>'+renderTutorialNet(actual, "", data)+'</div>' : '')+
+      recoveryChoice;
+    return;
+  }
+  if (message) {
+    host.classList.add("failed");
+    host.innerHTML = '<div class="tutorial-check-head"><strong>'+escapeHtml(stageName)+' 实操检查</strong><span>识别失败</span></div>'+
+      '<div class="tutorial-check-message">'+escapeHtml(message)+'</div>';
+    return;
+  }
+
+  const prompt = reviewing
+    ? "这次复盘没有保存该阶段的新手实操检查结果。"
+    : current
+      ? "手动完成 "+stageName+" 后，将魔方放回 gp 位置并点击“检查 "+stageName+"”。机器人会夹紧、识别并判断是否达到阶段目标。"
+      : "选择当前待完成阶段后，可以使用“检查本阶段”验证手动复原结果。";
+  host.innerHTML = '<div class="tutorial-check-head"><strong>'+escapeHtml(stageName)+' 实操检查</strong><span>等待检查</span></div>'+
+    '<div class="tutorial-check-message">'+escapeHtml(prompt)+'</div>';
 }
 
 function formatTutorialMs(value){
@@ -2774,12 +2939,24 @@ function readTutorialReviews(){
   }
 }
 
+function hasTutorialPlan(data){
+  return Boolean(data && data.input_facelets && Array.isArray(data.stages) && data.stages.length === 4);
+}
+
 function saveTutorialReview(data){
-  if (!data || data.state !== "finished" || !data.input_facelets) return;
+  // A replay is useful as soon as all four stage formulas and the inverse scramble exist.
+  // Keep updating the same session snapshot while the learner executes later stages.
+  if (!hasTutorialPlan(data)) return;
   const reviews = readTutorialReviews();
   const key = String(data.session_id) + ":" + data.input_facelets;
-  if (reviews.some(review => review.key === key)) return;
-  reviews.unshift({key:key, saved_at:new Date().toISOString(), data:data});
+  const existingIndex = reviews.findIndex(review => review.key === key);
+  const now = new Date().toISOString();
+  if (existingIndex >= 0) {
+    const previous = reviews.splice(existingIndex, 1)[0];
+    reviews.unshift({key:key, saved_at:previous.saved_at || now, updated_at:now, data:data});
+  } else {
+    reviews.unshift({key:key, saved_at:now, updated_at:now, data:data});
+  }
   try {
     localStorage.setItem(TUTORIAL_REVIEW_KEY, JSON.stringify(reviews.slice(0, 12)));
   } catch (error) {}
@@ -2790,7 +2967,7 @@ function renderTutorialReviews(){
   const reviews = readTutorialReviews();
   const host = document.getElementById("tutorialReviewList");
   if (!reviews.length) {
-    host.innerHTML = '<div class="empty">完成一次四阶段教学后，会在当前浏览器中保留复盘记录。</div>';
+    host.innerHTML = '<div class="empty">生成一次 CFOP 四阶段计划后，会在当前浏览器中保留复盘记录。</div>';
     return;
   }
   host.innerHTML = reviews.slice(0, 6).map((review, index) => {
@@ -2798,11 +2975,16 @@ function renderTutorialReviews(){
     const stages = Array.isArray(data.stages) ? data.stages : [];
     const total = stages.reduce((sum, stage) => sum + (Number(stage.actual_ms) || 0), 0);
     const verified = stages.length === 4 && stages.every(stage => stage.verified);
+    const completed = Math.min(stages.length, Number(data.completed_stages) || 0);
+    const progress = data.state === "finished"
+      ? "四阶段已完成"
+      : "计划已生成 · 已执行 " + completed + "/" + stages.length + " 阶段";
     const replay = data.equivalent_scramble_verified
       ? " · " + (Number(data.equivalent_scramble_moves) || 0) + "步等价打乱"
       : " · 无可用等价打乱";
     const date = new Date(review.saved_at).toLocaleString();
-    return '<div class="tutorial-review-item"><div><strong>'+escapeHtml(date)+'</strong><br>'+escapeHtml(verified ? "四阶段验证通过" : "存在未通过阶段")+' · '+formatTutorialMs(total)+escapeHtml(replay)+'</div><button class="btn btn-neutral" type="button" data-tutorial-review="'+index+'">查看复盘</button></div>';
+    const duration = total ? formatTutorialMs(total) : "尚未执行";
+    return '<div class="tutorial-review-item"><div><strong>'+escapeHtml(date)+'</strong><br>'+escapeHtml(progress)+' · '+escapeHtml(verified ? "公式验证通过" : "存在未通过阶段")+' · '+duration+escapeHtml(replay)+'</div><button class="btn btn-neutral" type="button" data-tutorial-review="'+index+'">查看复盘</button></div>';
   }).join("");
 }
 
@@ -2820,64 +3002,6 @@ function initRobot(){
   const hostname = window.location.hostname;
   if (!hostname) return;
   robot.streamSrc = "http://" + hostname + ":81/stream";
-  connectWebSocket();
-}
-
-function connectWebSocket(){
-  const hostname = window.location.hostname;
-  if (!hostname) return;
-  try {
-    ws = new WebSocket("ws://" + hostname + "/ws");
-    ws.onopen = () => {
-      robot.connected = true;
-      robot.status = "已连接";
-      startRobotPolling();
-      syncRobotPanels();
-    };
-    ws.onclose = () => {
-      robot.connected = false;
-      robot.status = "连接断开";
-      stopRobotPolling();
-      syncRobotPanels();
-      setTimeout(connectWebSocket, 2500);
-    };
-    ws.onerror = () => {};
-    ws.onmessage = handleRobotMessage;
-  } catch (error) {
-    setTimeout(connectWebSocket, 4000);
-  }
-}
-
-function startRobotPolling(){
-  stopRobotPolling();
-  try {
-    ws.send("get_brightness");
-    ws.send("get_scramble");
-  } catch (error) {}
-  colorTimer = setInterval(() => {
-    if (ws && ws.readyState === 1) ws.send("get_colors");
-  }, 220);
-}
-
-function stopRobotPolling(){
-  if (colorTimer) {
-    clearInterval(colorTimer);
-    colorTimer = null;
-  }
-}
-
-function handleRobotMessage(event){
-  if (!String(event.data).startsWith("status:")) return;
-  const data = String(event.data);
-  const statusStart = data.indexOf("status:") + 7;
-  const statusEnd = data.indexOf(";", statusStart);
-  robot.status = data.substring(statusStart, statusEnd);
-  const anglesStart = data.indexOf("angles:") + 7;
-  const anglesEnd = data.indexOf(";", anglesStart);
-  robot.angles = data.substring(anglesStart, anglesEnd);
-  const colorsStart = data.indexOf("colors:") + 7;
-  const colorsPart = data.substring(colorsStart);
-  robot.cubeLetters = colorsPart.slice(-54).split("");
   syncRobotPanels();
 }
 
@@ -2953,6 +3077,7 @@ init();
         var gateway = `ws://${window.location.hostname}/ws`;
         var websocket;
         var isConnected = false;
+        var reconnectTimer = null;
         var videoStream = document.getElementById('videoStream');
         var streamUrl = `http://${window.location.hostname}:81/stream`;
         var points = JSON.parse(JSON.stringify(defaultPoints));
@@ -2977,6 +3102,25 @@ init();
             }
         }
 
+        function sendRobotCommand(command) {
+            if (!isConnected || !websocket ||
+                websocket.readyState !== WebSocket.OPEN) {
+                const statusText = document.querySelector('#statusDisplay .status-text');
+                if (statusText) {
+                    statusText.textContent = '机器人未连接，正在重连';
+                }
+                bridgeTrainingRobot('连接断开', '连接已断开');
+                if (!websocket ||
+                    websocket.readyState === WebSocket.CLOSED) {
+                    initWebSocket();
+                }
+                return false;
+            }
+            websocket.send(command);
+            return true;
+        }
+        window.sendRobotCommand = sendRobotCommand;
+
         window.addEventListener('load', onLoad);
         window.addEventListener('resize', resizeCanvas);
         window.addEventListener('beforeunload', function() {
@@ -2990,6 +3134,11 @@ init();
         });
         
         function initWebSocket() {
+            if (websocket &&
+                (websocket.readyState === WebSocket.OPEN ||
+                 websocket.readyState === WebSocket.CONNECTING)) {
+                return;
+            }
             console.log('尝试建立WebSocket连接...');
             try {
                 websocket = new WebSocket(gateway);
@@ -3237,6 +3386,10 @@ init();
         function onOpen(event) {
             console.log('连接已打开');
             isConnected = true;
+            if (reconnectTimer) {
+                clearTimeout(reconnectTimer);
+                reconnectTimer = null;
+            }
 
             websocket.send('get_brightness');
             websocket.send('get_pos');
@@ -3270,7 +3423,12 @@ init();
             document.getElementById('brightnessValue').innerHTML = '--';
             bridgeTrainingRobot('连接断开', '连接已断开');
             
-            setTimeout(initWebSocket, 2000);
+            if (!reconnectTimer) {
+                reconnectTimer = setTimeout(function() {
+                    reconnectTimer = null;
+                    initWebSocket();
+                }, 2000);
+            }
         }
         
         function onError(event) {
@@ -3452,54 +3610,45 @@ init();
             initCubeLayout();
             
             document.getElementById('enableMotors').addEventListener('click', function() {
-                if(isConnected) websocket.send('enable_all');
+                sendRobotCommand('enable_all');
             });
             document.getElementById('disableMotors').addEventListener('click', function() {
-                if(isConnected) websocket.send('disable_all');
+                sendRobotCommand('disable_all');
             });
             document.getElementById('goHome').addEventListener('click', function() {
-                if(isConnected) websocket.send('go_home');
+                sendRobotCommand('go_home');
             });
             document.getElementById('releaseCube').addEventListener('click', function() {
-                if(isConnected) websocket.send('release_cube');
+                sendRobotCommand('release_cube');
             });
             document.getElementById('clampCube').addEventListener('click', function() {
-                if(isConnected) websocket.send('clamp_cube');
+                sendRobotCommand('clamp_cube');
             });
             document.getElementById('prepareCube').addEventListener('click', function() {
-                if(isConnected) websocket.send('prepare_cube');
+                sendRobotCommand('prepare_cube');
             });
             document.getElementById('testMotion').addEventListener('click', function() {
-                if(isConnected) {
-                    var seq = document.getElementById('motionSequence').value;
-                    websocket.send('motions:' + seq);
-                }
+                var seq = document.getElementById('motionSequence').value;
+                sendRobotCommand('motions:' + seq);
             });
             document.getElementById('scramble').addEventListener('click', function() {
-                if(isConnected) {
-                    var seq = document.getElementById('scrambleSequence').value;
-                    websocket.send('scramble:' + seq);
-                }
+                var seq = document.getElementById('scrambleSequence').value;
+                sendRobotCommand('scramble:' + seq);
             });
             document.getElementById('formulaDemo').addEventListener('click', function() {
-                if(isConnected) {
-                    var input = document.getElementById('formulaDemoSequence');
-                    var seq = cleanFormulaForDemo(input.value);
-                    input.value = seq;
-                    websocket.send('formula:' + seq);
-                }
+                var input = document.getElementById('formulaDemoSequence');
+                var seq = cleanFormulaForDemo(input.value);
+                input.value = seq;
+                sendRobotCommand('formula:' + seq);
             });
             document.getElementById('save').addEventListener('click', function() {
-                if(isConnected) {
-                    websocket.send('save_pos:' + serializeCoordinates());
-                }
+                sendRobotCommand('save_pos:' + serializeCoordinates());
             });
             document.getElementById('restore').addEventListener('click', function() {
-                if(isConnected) websocket.send('restore');
+                sendRobotCommand('restore');
             });
             document.getElementById('systemReset').addEventListener('click', function() {
-                if (!isConnected || !websocket) return;
-                websocket.send('system_reset');
+                if (!sendRobotCommand('system_reset')) return;
                 colorCodeArray = Array(54).fill('');
                 colorData = Array(54).fill('rgb(128, 128, 128)');
                 hsvData = Array(54).fill().map(() => ({h:0, s:0, v:0}));

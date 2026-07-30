@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_log.h"
 
 #include "cfop_adapter.h"
@@ -16,8 +17,8 @@
 static const char *TAG = "cfop_solver";
 
 static bool s_last_layer_loaded = false;
-static char s_sanitized_formula[CFOP_STAGE_LEN];
-static cfop_formula_result_t s_adapted_formula;
+static EXT_RAM_BSS_ATTR char s_sanitized_formula[CFOP_STAGE_LEN];
+static EXT_RAM_BSS_ATTR cfop_formula_result_t s_adapted_formula;
 
 static int robot_face_offset(char face);
 

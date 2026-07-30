@@ -15,6 +15,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "motion.h"
 #include "pin_def.h"
 #include "scurve.h"
@@ -24,10 +25,14 @@ static const char *TAG = "motion";
 #define ZDT_X_DRIVER_ENABLED 1
 #define ZDT_X_BAUD_RATE 115200
 #define ZDT_X_ACK 0x6B
+#define ZDT_X_READ_LINEAR_ENCODER 0x31
+#define ZDT_X_READ_HOME_STATUS 0x3B
 #define ZDT_X_READ_POS 0x36
 #define ZDT_X_READ_STATUS 0x3A
 #define ZDT_X_READ_PHASE_CURRENT 0x27
 #define ZDT_X_READ_MOTOR_TYPE 0x1A
+#define ZDT_X_SET_SINGLE_TURN_ZERO 0x93
+#define ZDT_X_MODIFY_HOME_PARAMS 0x4C
 #define ZDT_X_ENABLE 0xF3
 #define ZDT_X_SYNC 0xFF
 #define ZDT_X_TRAPEZOID_CURRENT_LIMITED_POSITION 0xCD
@@ -41,7 +46,7 @@ static const char *TAG = "motion";
 #define ZDT_X_DEFAULT_ARM_STALL_WINDOW_MS 700
 #define ZDT_X_DEFAULT_FINGER_CONTACT_WINDOW_MS 450
 #define ZDT_X_DEFAULT_MIN_PROGRESS_COUNTS 240
-#define ZDT_X_DEFAULT_MOTION_TIMEOUT_MS 3000
+#define ZDT_X_DEFAULT_MOTION_TIMEOUT_MS 5000
 #define ZDT_X_BUS_GAP_MS 12
 #define ZDT_X_READ_TIMEOUT_MS 250
 #define ZDT_X_MOVE_TIMEOUT_MS 500
@@ -70,12 +75,37 @@ static const char *TAG = "motion";
 #define ZDT_X_ENCODER_PER_90_DEG (ZDT_X_ENCODER_PER_REV / 4)
 #define ZDT_X_ENCODER_PER_180_DEG (ZDT_X_ENCODER_PER_REV / 2)
 #define ZDT_X_ENCODER_PER_DEG (ZDT_X_ENCODER_PER_REV / 360.0f)
+#define ZDT_X_AUTO_HOME_TRAVEL_COUNTS ZDT_X_ENCODER_PER_REV
+#define ZDT_X_AUTO_HOME_SPEED_DECI_RPM 200
+#define ZDT_X_AUTO_HOME_ACCEL_RPM_PER_S 50
+#define ZDT_X_AUTO_HOME_DECEL_RPM_PER_S 50
+#define ZDT_X_AUTO_HOME_CURRENT_LIMIT_MA 300
+// 60ms stationary evidence plus one 20ms polling interval stays below 0.1s.
+#define ZDT_X_AUTO_HOME_CONTACT_WINDOW_MS 60
+#define ZDT_X_AUTO_HOME_START_GUARD_MS 60
+#define ZDT_X_AUTO_HOME_TIMEOUT_MS 15000
+#define ZDT_X_AUTO_HOME_TARGET_MARGIN_COUNTS 2048
+#define ZDT_X_ARM_HOME_SPEED_RPM 5
+#define ZDT_X_ARM_HOME_TIMEOUT_MS 15000
+#define ZDT_X_ARM_HOME_POLL_MS 50
+#define ZDT_X_ARM_HOME_VERIFY_TOLERANCE_RAW 512
+#define ZDT_X_ARM_HOME_VERIFY_STABLE_RAW 64
+#define ZDT_X_ARM_HOME_NVS_NAMESPACE "arm_home"
+#define ZDT_X_ARM_HOME_NVS_VALID "valid"
+#define ZDT_X_ARM_HOME_NVS_RIGHT "a1_raw"
+#define ZDT_X_ARM_HOME_NVS_LEFT "a3_raw"
 #define GRIPPER_SMALL_GEAR_TEETH 28
 #define GRIPPER_BIG_GEAR_TEETH 58
 #define GRIPPER_ARM_COUPLING_NUM (-29)
 #define GRIPPER_ARM_COUPLING_DEN 14
 #define GRIPPER_CLAMP_ENCODER_SIGN (-1)
 #define GRIPPER_PHASE_LIMIT_TOLERANCE_COUNTS 2560
+#define ZDT_X_SYNC_START_GRACE_MS 300
+#define ZDT_X_SYNC_STOP_STABLE_MS 120
+#define ZDT_X_SYNC_STOP_CONFIRM_COUNT 3
+#define ZDT_X_COUPLED_PAIR_RETRY_COUNT 1
+#define ZDT_X_COUPLED_OPEN_ARM_LEAD_COUNTS (ZDT_X_ENCODER_PER_REV / 360)
+#define ZDT_X_WAIT_COUPLED_RETRY (-2)
 #define ZDT_X_DEFAULT_SETTLE_POS_ERROR 240
 #define ZDT_X_DEFAULT_STABLE_DELTA 120
 #define ZDT_X_DEFAULT_NEAR_TARGET_ERROR 1280
@@ -83,12 +113,13 @@ static const char *TAG = "motion";
 #define ZDT_X_STALL_POLL_MS 20
 #define ZDT_X_STALL_RELIEF_COUNTS 5120
 #define ZDT_X_STALL_RELIEF_WAIT_MS 260
-#define ZDT_X_FINAL_CORRECT_MAX_ERROR 5120
+#define ZDT_X_FINAL_CORRECT_MAX_ERROR (ZDT_X_ENCODER_PER_90_DEG + 8192)
+#define ZDT_X_FINAL_CORRECT_ACCEPT_ERROR 2560
+#define ZDT_X_FINAL_CORRECT_MAX_ATTEMPTS 3
 #define ZDT_X_FINAL_CORRECT_SPEED_DECI_RPM 50
 #define ZDT_X_FINAL_CORRECT_ACCEL_RPM_PER_S 5
 #define ZDT_X_FINAL_CORRECT_DECEL_RPM_PER_S 5
-#define ZDT_X_MIN_SYNC_ARM_SPEED_DECI_RPM 50
-#define ZDT_X_MIN_SYNC_ARM_ACCEL_RPM_PER_S 5
+#define ZDT_X_FINAL_CORRECT_WAIT_MS 6000
 #define ZDT_X_WAIT_A1 0x01
 #define ZDT_X_WAIT_F2 0x02
 #define ZDT_X_WAIT_A3 0x04
@@ -312,6 +343,9 @@ static bool zdt_x_reached_clamp_overlap(int32_t start_pos, int32_t target_pos, i
 
 static int zdt_x_load_target_move_with_profile(uint8_t node_id, int32_t target_pos,
                                                int32_t speed, int32_t accel);
+static int zdt_x_load_target_move_with_full_profile(uint8_t node_id, int32_t target_pos,
+                                                    int32_t speed, int32_t accel,
+                                                    int32_t decel);
 static int zdt_x_sync_start(void);
 static bool zdt_x_is_finger_node(uint8_t node_id);
 static bool zdt_x_is_arm_node(uint8_t node_id);
@@ -1882,8 +1916,51 @@ static int zdt_x_wait_gripper_clamp_overlap(uint8_t node_id, int32_t start_pos,
     return -1;
 }
 
-static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeout_ms,
-                                          int32_t final_pos[4], uint8_t wait_mask)
+static int zdt_x_stop_all_axes_immediate(void)
+{
+    bool ok = true;
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        if (zdt_x_stop_now(node_id) != 0) {
+            ok = false;
+        }
+    }
+    g_zdt_x_finger_active[RIGHT_FINGER_2] = false;
+    g_zdt_x_finger_contact[RIGHT_FINGER_2] = false;
+    g_zdt_x_finger_active[LEFT_FINGER_4] = false;
+    g_zdt_x_finger_contact[LEFT_FINGER_4] = false;
+    ESP_LOGW(TAG, "[motion] immediate stop issued to all axes result=%s",
+             ok ? "ok" : "partial_failure");
+    return ok ? 0 : -1;
+}
+
+static int zdt_x_stop_axes_mask_immediate(uint8_t stop_mask)
+{
+    bool ok = true;
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        const int idx = node_id - 1;
+        if ((stop_mask & (1u << idx)) == 0) {
+            continue;
+        }
+        if (zdt_x_stop_now(node_id) != 0) {
+            ok = false;
+        }
+        if (zdt_x_is_finger_node(node_id)) {
+            g_zdt_x_finger_active[idx] = false;
+            g_zdt_x_finger_contact[idx] = false;
+        }
+    }
+    ESP_LOGW(TAG, "[motion] immediate stop issued mask=0x%02X result=%s",
+             (unsigned)stop_mask, ok ? "ok" : "partial_failure");
+    return ok ? 0 : -1;
+}
+
+static int zdt_x_wait_motion_targets_mask_ex(const int32_t target_pos[4],
+                                             int timeout_ms,
+                                             int32_t final_pos[4],
+                                             uint8_t wait_mask,
+                                             bool allow_finger_contact,
+                                             bool strict_coupled_pair,
+                                             const int32_t initial_pos[4])
 {
     const int32_t settle_pos_error = mcfg.arm_settle_pos_error;
     const int32_t min_progress = max(1, (int)mcfg.zdt_x_min_progress_counts);
@@ -1893,14 +1970,19 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
     int64_t deadline = start_us + (int64_t)effective_timeout_ms * 1000;
     int64_t last_progress_us[4] = {start_us, start_us, start_us, start_us};
     int32_t progress_anchor[4] = {0};
-    bool have_position[4] = {false};
+    bool have_progress_anchor[4] = {false};
     bool done[4] = {false};
-    bool final_correction_sent[4] = {false};
+    uint8_t final_correction_attempts[4] = {0};
+    uint8_t stopped_confirmations[4] = {0};
+    bool startup_grace_logged[4] = {false};
     for (int idx = 0; idx < 4; idx++) {
         if ((wait_mask & (1u << idx)) == 0) {
             done[idx] = true;
             final_pos[idx] = target_pos[idx];
             g_angles[idx] = target_pos[idx];
+        } else if (initial_pos != NULL) {
+            progress_anchor[idx] = initial_pos[idx];
+            have_progress_anchor[idx] = true;
         }
     }
 
@@ -1924,10 +2006,10 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
             final_pos[idx] = pos;
             g_angles[idx] = pos;
             int64_t now_us = esp_timer_get_time();
-            if (!have_position[idx]) {
+            if (!have_progress_anchor[idx]) {
                 progress_anchor[idx] = pos;
                 last_progress_us[idx] = now_us;
-                have_position[idx] = true;
+                have_progress_anchor[idx] = true;
             } else if (abs(pos - progress_anchor[idx]) >= min_progress) {
                 progress_anchor[idx] = pos;
                 last_progress_us[idx] = now_us;
@@ -1938,6 +2020,12 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
             const int32_t accepted_error = zdt_x_near_target_error_for_node(node_id);
             const int stall_window_ms = zdt_x_is_arm_node((uint8_t)node_id) ?
                 mcfg.zdt_x_arm_stall_window_ms : mcfg.zdt_x_finger_contact_window_ms;
+            const bool guarded_start_axis =
+                zdt_x_is_arm_node((uint8_t)node_id) ||
+                (strict_coupled_pair && zdt_x_is_finger_node((uint8_t)node_id));
+            if (!stopped) {
+                stopped_confirmations[idx] = 0;
+            }
             if (stopped && zdt_x_is_finger_node((uint8_t)node_id) &&
                 zdt_x_finger_has_reached_target((uint8_t)node_id, pos, accepted_error)) {
                 if (zdt_x_finish_finger_target((uint8_t)node_id, pos, &final_pos[idx]) != 0) {
@@ -1946,7 +2034,44 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
                 done[idx] = true;
                 continue;
             }
+            if (stopped && target_error <= settle_pos_error) {
+                done[idx] = true;
+                continue;
+            }
             if (stopped && zdt_x_is_finger_node((uint8_t)node_id)) {
+                if (!allow_finger_contact) {
+                    const int64_t elapsed_us = now_us - start_us;
+                    const int64_t stable_us = now_us - last_progress_us[idx];
+                    if (guarded_start_axis &&
+                        (elapsed_us < (int64_t)ZDT_X_SYNC_START_GRACE_MS * 1000 ||
+                         stable_us < (int64_t)ZDT_X_SYNC_STOP_STABLE_MS * 1000)) {
+                        stopped_confirmations[idx] = 0;
+                        if (!startup_grace_logged[idx]) {
+                            ESP_LOGW(TAG,
+                                     "ZDT X coupled finger node %d reports stopped during "
+                                     "startup confirmation; keep monitoring pos=%ld target=%ld "
+                                     "err=%ld elapsed=%lldms stable=%lldms",
+                                     node_id, (long)pos, (long)target_pos[idx],
+                                     (long)target_error,
+                                     (long long)(elapsed_us / 1000),
+                                     (long long)(stable_us / 1000));
+                            startup_grace_logged[idx] = true;
+                        }
+                        all_done = false;
+                        continue;
+                    }
+                    stopped_confirmations[idx]++;
+                    if (stopped_confirmations[idx] < ZDT_X_SYNC_STOP_CONFIRM_COUNT) {
+                        all_done = false;
+                        continue;
+                    }
+                    ESP_LOGE(TAG,
+                             "ZDT X finger node %d confirmed stopped before strict synchronized "
+                             "target: pos=%ld target=%ld err=%ld confirms=%u",
+                             node_id, (long)pos, (long)target_pos[idx],
+                             (long)target_error, (unsigned)stopped_confirmations[idx]);
+                    return strict_coupled_pair ? ZDT_X_WAIT_COUPLED_RETRY : -1;
+                }
                 uint16_t diagnostic_current_ma = 0;
                 (void)zdt_x_read_phase_current((uint8_t)node_id, &diagnostic_current_ma);
                 ESP_LOGW(TAG,
@@ -1960,7 +2085,20 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
                 done[idx] = true;
                 continue;
             }
-            if (stopped && target_error <= settle_pos_error) {
+            if (stopped && zdt_x_is_arm_node((uint8_t)node_id) &&
+                final_correction_attempts[idx] > 0 &&
+                target_error <= ZDT_X_FINAL_CORRECT_ACCEPT_ERROR) {
+                // A completed low-speed correction can stop slightly outside the
+                // normal settle window. Preserve the measured arm position.
+                ESP_LOGW(TAG,
+                         "ZDT X node %d accepted after correction: pos=%ld target=%ld err=%ld (limit=%d)",
+                         node_id, (long)pos, (long)target_pos[idx],
+                         (long)target_error, ZDT_X_FINAL_CORRECT_ACCEPT_ERROR);
+                if (zdt_x_stop_now((uint8_t)node_id) != 0 ||
+                    zdt_x_read_position_retry((uint8_t)node_id, &final_pos[idx], 3) != 0) {
+                    return -1;
+                }
+                g_angles[idx] = final_pos[idx];
                 done[idx] = true;
                 continue;
             }
@@ -1992,8 +2130,40 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
             all_done = false;
             int32_t stall_pos_error = zdt_x_near_target_error_for_node(node_id);
             if ((status & 0x02) != 0 && target_error > stall_pos_error) {
+                const int64_t elapsed_us = now_us - start_us;
+                const int64_t stable_us = now_us - last_progress_us[idx];
+                if (guarded_start_axis &&
+                    (elapsed_us < (int64_t)ZDT_X_SYNC_START_GRACE_MS * 1000 ||
+                     stable_us < (int64_t)ZDT_X_SYNC_STOP_STABLE_MS * 1000)) {
+                    stopped_confirmations[idx] = 0;
+                    if (!startup_grace_logged[idx]) {
+                        ESP_LOGW(TAG,
+                                 "ZDT X arm node %d reports stopped during startup confirmation; "
+                                 "keep monitoring pos=%ld target=%ld err=%ld elapsed=%lldms "
+                                 "stable=%lldms",
+                                 node_id, (long)pos, (long)target_pos[idx],
+                                 (long)target_error,
+                                 (long long)(elapsed_us / 1000),
+                                 (long long)(stable_us / 1000));
+                        startup_grace_logged[idx] = true;
+                    }
+                    continue;
+                }
+                stopped_confirmations[idx]++;
+                if (guarded_start_axis &&
+                    stopped_confirmations[idx] < ZDT_X_SYNC_STOP_CONFIRM_COUNT) {
+                    continue;
+                }
+                if (strict_coupled_pair) {
+                    ESP_LOGE(TAG,
+                             "ZDT X coupled arm node %d confirmed stopped before target: "
+                             "pos=%ld target=%ld err=%ld confirms=%u",
+                             node_id, (long)pos, (long)target_pos[idx],
+                             (long)target_error, (unsigned)stopped_confirmations[idx]);
+                    return ZDT_X_WAIT_COUPLED_RETRY;
+                }
                 if (zdt_x_is_arm_node((uint8_t)node_id) &&
-                    !final_correction_sent[idx] &&
+                    final_correction_attempts[idx] < ZDT_X_FINAL_CORRECT_MAX_ATTEMPTS &&
                     target_error <= ZDT_X_FINAL_CORRECT_MAX_ERROR) {
                     const int32_t correction_speed = min(
                         zdt_x_axis_cd_speed((uint8_t)node_id),
@@ -2002,9 +2172,12 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
                         zdt_x_axis_cd_accel((uint8_t)node_id),
                         ZDT_X_FINAL_CORRECT_ACCEL_RPM_PER_S);
                     ESP_LOGW(TAG,
-                             "ZDT X node %d stopped near target: pos=%ld target=%ld err=%ld; retry remaining move at %.1fRPM accel=%ldRPM/s decel=%dRPM/s",
+                             "ZDT X node %d stopped before target: pos=%ld target=%ld err=%ld; correction attempt %u/%u at %.1fRPM accel=%ldRPM/s decel=%dRPM/s",
                              node_id, (long)pos, (long)target_pos[idx],
-                             (long)target_error, correction_speed / 10.0f,
+                             (long)target_error,
+                             (unsigned)(final_correction_attempts[idx] + 1),
+                             (unsigned)ZDT_X_FINAL_CORRECT_MAX_ATTEMPTS,
+                             correction_speed / 10.0f,
                              (long)correction_accel,
                              ZDT_X_FINAL_CORRECT_DECEL_RPM_PER_S);
                     if (zdt_x_send_cd_with_profile((uint8_t)node_id,
@@ -2014,9 +2187,13 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
                                                    ZDT_X_FINAL_CORRECT_DECEL_RPM_PER_S) != 0) {
                         return -1;
                     }
-                    final_correction_sent[idx] = true;
+                    final_correction_attempts[idx]++;
                     progress_anchor[idx] = pos;
                     last_progress_us[idx] = now_us;
+                    int64_t correction_deadline = now_us + (int64_t)ZDT_X_FINAL_CORRECT_WAIT_MS * 1000;
+                    if (deadline < correction_deadline) {
+                        deadline = correction_deadline;
+                    }
                     continue;
                 }
                 ESP_LOGE(TAG,
@@ -2026,7 +2203,23 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
             }
             if (target_error > stall_pos_error &&
                 now_us - last_progress_us[idx] >= (int64_t)stall_window_ms * 1000) {
+                if (strict_coupled_pair) {
+                    ESP_LOGE(TAG,
+                             "ZDT X coupled node %d has no progress: pos=%ld target=%ld "
+                             "err=%ld window=%dms; retry pair",
+                             node_id, (long)pos, (long)target_pos[idx],
+                             (long)target_error, stall_window_ms);
+                    return ZDT_X_WAIT_COUPLED_RETRY;
+                }
                 if (zdt_x_is_finger_node((uint8_t)node_id)) {
+                    if (!allow_finger_contact) {
+                        ESP_LOGE(TAG,
+                                 "ZDT X finger node %d has no progress before strict synchronized target: "
+                                 "pos=%ld target=%ld err=%ld",
+                                 node_id, (long)pos, (long)target_pos[idx],
+                                 (long)target_error);
+                        return -1;
+                    }
                     if (zdt_x_finish_finger_contact((uint8_t)node_id, pos,
                                                     &final_pos[idx]) != 0) {
                         return -1;
@@ -2034,7 +2227,7 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
                     done[idx] = true;
                     continue;
                 }
-                if (!final_correction_sent[idx] &&
+                if (final_correction_attempts[idx] < ZDT_X_FINAL_CORRECT_MAX_ATTEMPTS &&
                     target_error <= ZDT_X_FINAL_CORRECT_MAX_ERROR) {
                     ESP_LOGW(TAG,
                              "ZDT X node %d no progress near target: pos=%ld target=%ld err=%ld; stop stale command and retry at %.1fRPM",
@@ -2049,7 +2242,7 @@ static int zdt_x_wait_motion_targets_mask(const int32_t target_pos[4], int timeo
                                                    ZDT_X_FINAL_CORRECT_DECEL_RPM_PER_S) != 0) {
                         return -1;
                     }
-                    final_correction_sent[idx] = true;
+                    final_correction_attempts[idx]++;
                     progress_anchor[idx] = pos;
                     last_progress_us[idx] = now_us;
                     int64_t correction_deadline = now_us + 1500000;
@@ -2095,7 +2288,7 @@ static int zdt_x_wait_motion_targets_open_overlap(const int32_t target_pos[4],
     int32_t progress_anchor[4] = {0};
     bool have_position[4] = {false};
     bool done[4] = {false};
-    bool final_correction_sent[4] = {false};
+    uint8_t final_correction_attempts[4] = {0};
     for (int idx = 0; idx < 4; idx++) {
         if ((wait_mask & (1u << idx)) == 0) {
             done[idx] = true;
@@ -2176,6 +2369,23 @@ static int zdt_x_wait_motion_targets_open_overlap(const int32_t target_pos[4],
                 done[idx] = true;
                 continue;
             }
+            if (stopped && zdt_x_is_arm_node((uint8_t)node_id) &&
+                final_correction_attempts[idx] > 0 &&
+                target_error <= ZDT_X_FINAL_CORRECT_ACCEPT_ERROR) {
+                // Keep overlap planning aligned to the actual position after
+                // the one permitted slow correction.
+                ESP_LOGW(TAG,
+                         "ZDT X node %d accepted after overlap correction: pos=%ld target=%ld err=%ld (limit=%d)",
+                         node_id, (long)pos, (long)target_pos[idx],
+                         (long)target_error, ZDT_X_FINAL_CORRECT_ACCEPT_ERROR);
+                if (zdt_x_stop_now((uint8_t)node_id) != 0 ||
+                    zdt_x_read_position_retry((uint8_t)node_id, &final_pos[idx], 3) != 0) {
+                    return -1;
+                }
+                g_angles[idx] = final_pos[idx];
+                done[idx] = true;
+                continue;
+            }
             if (target_error <= accepted_error &&
                 now_us - last_progress_us[idx] >= (int64_t)stall_window_ms * 1000) {
                 ESP_LOGW(TAG,
@@ -2203,7 +2413,7 @@ static int zdt_x_wait_motion_targets_open_overlap(const int32_t target_pos[4],
             int32_t stall_pos_error = zdt_x_near_target_error_for_node(node_id);
             if ((status & 0x02) != 0 && target_error > stall_pos_error) {
                 if (zdt_x_is_arm_node((uint8_t)node_id) &&
-                    !final_correction_sent[idx] &&
+                    final_correction_attempts[idx] < ZDT_X_FINAL_CORRECT_MAX_ATTEMPTS &&
                     target_error <= ZDT_X_FINAL_CORRECT_MAX_ERROR) {
                     const int32_t correction_speed = min(
                         zdt_x_axis_cd_speed((uint8_t)node_id),
@@ -2212,9 +2422,12 @@ static int zdt_x_wait_motion_targets_open_overlap(const int32_t target_pos[4],
                         zdt_x_axis_cd_accel((uint8_t)node_id),
                         ZDT_X_FINAL_CORRECT_ACCEL_RPM_PER_S);
                     ESP_LOGW(TAG,
-                             "ZDT X node %d stopped near overlap target: pos=%ld target=%ld err=%ld; retry remaining move at %.1fRPM accel=%ldRPM/s decel=%dRPM/s",
+                             "ZDT X node %d stopped before overlap target: pos=%ld target=%ld err=%ld; correction attempt %u/%u at %.1fRPM accel=%ldRPM/s decel=%dRPM/s",
                              node_id, (long)pos, (long)target_pos[idx],
-                             (long)target_error, correction_speed / 10.0f,
+                             (long)target_error,
+                             (unsigned)(final_correction_attempts[idx] + 1),
+                             (unsigned)ZDT_X_FINAL_CORRECT_MAX_ATTEMPTS,
+                             correction_speed / 10.0f,
                              (long)correction_accel,
                              ZDT_X_FINAL_CORRECT_DECEL_RPM_PER_S);
                     if (zdt_x_send_cd_with_profile((uint8_t)node_id,
@@ -2224,9 +2437,13 @@ static int zdt_x_wait_motion_targets_open_overlap(const int32_t target_pos[4],
                                                    ZDT_X_FINAL_CORRECT_DECEL_RPM_PER_S) != 0) {
                         return -1;
                     }
-                    final_correction_sent[idx] = true;
+                    final_correction_attempts[idx]++;
                     progress_anchor[idx] = pos;
                     last_progress_us[idx] = now_us;
+                    int64_t correction_deadline = now_us + (int64_t)ZDT_X_FINAL_CORRECT_WAIT_MS * 1000;
+                    if (deadline < correction_deadline) {
+                        deadline = correction_deadline;
+                    }
                     continue;
                 }
                 ESP_LOGE(TAG,
@@ -2244,7 +2461,7 @@ static int zdt_x_wait_motion_targets_open_overlap(const int32_t target_pos[4],
                     done[idx] = true;
                     continue;
                 }
-                if (!final_correction_sent[idx] &&
+                if (final_correction_attempts[idx] < ZDT_X_FINAL_CORRECT_MAX_ATTEMPTS &&
                     target_error <= ZDT_X_FINAL_CORRECT_MAX_ERROR) {
                     ESP_LOGW(TAG,
                              "ZDT X node %d overlap no progress near target: pos=%ld target=%ld err=%ld; stop stale command and retry at %.1fRPM",
@@ -2259,7 +2476,7 @@ static int zdt_x_wait_motion_targets_open_overlap(const int32_t target_pos[4],
                                                    ZDT_X_FINAL_CORRECT_DECEL_RPM_PER_S) != 0) {
                         return -1;
                     }
-                    final_correction_sent[idx] = true;
+                    final_correction_attempts[idx]++;
                     progress_anchor[idx] = pos;
                     last_progress_us[idx] = now_us;
                     int64_t correction_deadline = now_us + 1500000;
@@ -2336,10 +2553,11 @@ static uint32_t zdt_x_encoder_delta_to_position_units(int32_t encoder_delta)
     return angle > UINT32_MAX ? UINT32_MAX : (uint32_t)angle;
 }
 
-static int zdt_x_send_cd_with_profile(uint8_t node_id, int32_t encoder_delta, bool sync,
-                                      int32_t max_speed_deci_rpm,
-                                      int32_t accel_rpm_per_s,
-                                      int32_t decel_rpm_per_s)
+static int zdt_x_send_cd_with_profile_current(uint8_t node_id, int32_t encoder_delta, bool sync,
+                                              int32_t max_speed_deci_rpm,
+                                              int32_t accel_rpm_per_s,
+                                              int32_t decel_rpm_per_s,
+                                              int32_t current_limit_ma)
 {
     const uint32_t angle_position_units = zdt_x_encoder_delta_to_position_units(encoder_delta);
     const uint16_t max_speed = (uint16_t)min(
@@ -2351,7 +2569,7 @@ static int zdt_x_send_cd_with_profile(uint8_t node_id, int32_t encoder_delta, bo
     const uint16_t decel = (uint16_t)min(
         min(65535, max(1, (int)decel_rpm_per_s)),
         max(1, (int)zdt_x_axis_cd_decel(node_id)));
-    const uint16_t current_limit = (uint16_t)min(5000, max(1, (int)zdt_x_axis_cd_current(node_id)));
+    const uint16_t current_limit = (uint16_t)min(5000, max(1, (int)current_limit_ma));
     const uint8_t cmd[18] = {
         node_id,
         ZDT_X_TRAPEZOID_CURRENT_LIMITED_POSITION,
@@ -2389,6 +2607,18 @@ static int zdt_x_send_cd_with_profile(uint8_t node_id, int32_t encoder_delta, bo
     return zdt_x_expect_ack(node_id, ZDT_X_TRAPEZOID_CURRENT_LIMITED_POSITION, response, "CD");
 }
 
+static int zdt_x_send_cd_with_profile(uint8_t node_id, int32_t encoder_delta, bool sync,
+                                      int32_t max_speed_deci_rpm,
+                                      int32_t accel_rpm_per_s,
+                                      int32_t decel_rpm_per_s)
+{
+    return zdt_x_send_cd_with_profile_current(node_id, encoder_delta, sync,
+                                              max_speed_deci_rpm,
+                                              accel_rpm_per_s,
+                                              decel_rpm_per_s,
+                                              zdt_x_axis_cd_current(node_id));
+}
+
 static int zdt_x_send_cd(uint8_t node_id, int32_t encoder_delta, bool sync)
 {
     return zdt_x_send_cd_with_profile(node_id, encoder_delta, sync,
@@ -2406,6 +2636,212 @@ static int zdt_x_stop_now(uint8_t node_id)
         return -1;
     }
     return zdt_x_expect_ack(node_id, ZDT_X_IMMEDIATE_STOP, response, "FE");
+}
+
+static int zdt_x_read_linear_encoder(uint8_t node_id, uint16_t *encoder)
+{
+    const uint8_t cmd[3] = {node_id, ZDT_X_READ_LINEAR_ENCODER, ZDT_X_ACK};
+    uint8_t response[5] = {0};
+    if (encoder == NULL ||
+        zdt_x_txrx(cmd, sizeof(cmd), response, sizeof(response), ZDT_X_READ_TIMEOUT_MS) != 0) {
+        ESP_LOGE(TAG, "ZDT X node %u linear encoder read timeout", (unsigned)node_id);
+        return -1;
+    }
+    if (response[0] != node_id || response[1] != ZDT_X_READ_LINEAR_ENCODER ||
+        response[4] != ZDT_X_ACK) {
+        ESP_LOGE(TAG, "ZDT X node %u linear encoder response invalid", (unsigned)node_id);
+        return -1;
+    }
+    *encoder = ((uint16_t)response[2] << 8) | response[3];
+    return 0;
+}
+
+static int zdt_x_read_home_status(uint8_t node_id, uint8_t *status)
+{
+    const uint8_t cmd[3] = {node_id, ZDT_X_READ_HOME_STATUS, ZDT_X_ACK};
+    uint8_t response[4] = {0};
+    if (status == NULL ||
+        zdt_x_txrx(cmd, sizeof(cmd), response, sizeof(response), ZDT_X_READ_TIMEOUT_MS) != 0) {
+        ESP_LOGE(TAG, "ZDT X node %u home status read timeout", (unsigned)node_id);
+        return -1;
+    }
+    if (response[0] != node_id || response[1] != ZDT_X_READ_HOME_STATUS ||
+        response[3] != ZDT_X_ACK) {
+        ESP_LOGE(TAG, "ZDT X node %u home status response invalid", (unsigned)node_id);
+        return -1;
+    }
+    *status = response[2];
+    return 0;
+}
+
+static int zdt_x_configure_arm_home(uint8_t node_id)
+{
+    const uint32_t timeout_ms = ZDT_X_ARM_HOME_TIMEOUT_MS;
+    const uint8_t cmd[20] = {
+        node_id,
+        ZDT_X_MODIFY_HOME_PARAMS,
+        0xAE,
+        0x01,  // Persist this calibration-time configuration.
+        0x00,  // Nearest single-turn zero.
+        0x00,  // CW; ignored by nearest mode.
+        0x00, ZDT_X_ARM_HOME_SPEED_RPM,
+        (uint8_t)(timeout_ms >> 24),
+        (uint8_t)(timeout_ms >> 16),
+        (uint8_t)(timeout_ms >> 8),
+        (uint8_t)timeout_ms,
+        0x01, 0x2C,  // Sensorless defaults retained but unused by mode 0.
+        0x03, 0x20,
+        0x00, 0x3C,
+        0x00,  // Never move before the ESP32 safety state machine is ready.
+        ZDT_X_ACK,
+    };
+    uint8_t response[4] = {0};
+    if (zdt_x_txrx(cmd, sizeof(cmd), response, sizeof(response), ZDT_X_MOVE_TIMEOUT_MS) != 0) {
+        ESP_LOGE(TAG, "ZDT X node %u home parameter write timeout", (unsigned)node_id);
+        return -1;
+    }
+    return zdt_x_expect_ack(node_id, ZDT_X_MODIFY_HOME_PARAMS, response, "home params");
+}
+
+static int zdt_x_set_single_turn_zero(uint8_t node_id)
+{
+    const uint8_t cmd[5] = {
+        node_id, ZDT_X_SET_SINGLE_TURN_ZERO, 0x88, 0x01, ZDT_X_ACK,
+    };
+    uint8_t response[4] = {0};
+    if (zdt_x_txrx(cmd, sizeof(cmd), response, sizeof(response), ZDT_X_MOVE_TIMEOUT_MS) != 0) {
+        ESP_LOGE(TAG, "ZDT X node %u single-turn zero save timeout", (unsigned)node_id);
+        return -1;
+    }
+    return zdt_x_expect_ack(node_id, ZDT_X_SET_SINGLE_TURN_ZERO, response,
+                            "single-turn zero");
+}
+
+static int zdt_x_arm_zero_load(uint16_t *right_raw, uint16_t *left_raw)
+{
+    nvs_handle_t handle;
+    uint8_t valid = 0;
+    if (right_raw == NULL || left_raw == NULL ||
+        nvs_open(ZDT_X_ARM_HOME_NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
+        return -1;
+    }
+    esp_err_t err = nvs_get_u8(handle, ZDT_X_ARM_HOME_NVS_VALID, &valid);
+    if (err == ESP_OK) {
+        err = nvs_get_u16(handle, ZDT_X_ARM_HOME_NVS_RIGHT, right_raw);
+    }
+    if (err == ESP_OK) {
+        err = nvs_get_u16(handle, ZDT_X_ARM_HOME_NVS_LEFT, left_raw);
+    }
+    nvs_close(handle);
+    return err == ESP_OK && valid == 1 ? 0 : -1;
+}
+
+static int zdt_x_arm_zero_save(uint16_t right_raw, uint16_t left_raw)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(ZDT_X_ARM_HOME_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "failed to open arm home NVS: %d", (int)err);
+        return -1;
+    }
+    err = nvs_set_u16(handle, ZDT_X_ARM_HOME_NVS_RIGHT, right_raw);
+    if (err == ESP_OK) {
+        err = nvs_set_u16(handle, ZDT_X_ARM_HOME_NVS_LEFT, left_raw);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, ZDT_X_ARM_HOME_NVS_VALID, 1);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "failed to persist arm home calibration: %d", (int)err);
+        return -1;
+    }
+    return 0;
+}
+
+static int zdt_x_linear_encoder_error(uint16_t actual, uint16_t target)
+{
+    int error = abs((int)actual - (int)target);
+    return min(error, 65536 - error);
+}
+
+static int32_t zdt_x_signed_linear_encoder_delta(uint16_t target, uint16_t current)
+{
+    int32_t delta = (int32_t)target - (int32_t)current;
+    if (delta > INT16_MAX) {
+        delta -= 65536;
+    } else if (delta < INT16_MIN) {
+        delta += 65536;
+    }
+    return delta;
+}
+
+static int32_t zdt_x_linear_encoder_delta_to_position_counts(int32_t raw_delta)
+{
+    return (int32_t)((int64_t)raw_delta * ZDT_X_ENCODER_PER_REV / 65536);
+}
+
+static uint16_t zdt_x_select_nearest_parallel_raw(uint16_t saved_raw,
+                                                 uint16_t current_raw,
+                                                 int32_t *selected_delta_raw,
+                                                 bool *selected_180)
+{
+    const uint16_t raw_0 = saved_raw;
+    const uint16_t raw_180 = (uint16_t)(saved_raw + 32768U);
+    const int32_t delta_0 =
+        zdt_x_signed_linear_encoder_delta(raw_0, current_raw);
+    const int32_t delta_180 =
+        zdt_x_signed_linear_encoder_delta(raw_180, current_raw);
+    const bool use_180 = abs(delta_180) < abs(delta_0);
+
+    if (selected_delta_raw != NULL) {
+        *selected_delta_raw = use_180 ? delta_180 : delta_0;
+    }
+    if (selected_180 != NULL) {
+        *selected_180 = use_180;
+    }
+    return use_180 ? raw_180 : raw_0;
+}
+
+static int zdt_x_verify_arm_software_home(uint8_t node_id, uint16_t target_raw)
+{
+    uint8_t motor_status = 0;
+    uint16_t raw = 0;
+    uint16_t confirm_raw = 0;
+    if (zdt_x_read_status_flag(node_id, &motor_status) != 0 ||
+        zdt_x_read_linear_encoder(node_id, &raw) != 0) {
+        return -1;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(ZDT_X_ARM_HOME_POLL_MS));
+    if (zdt_x_read_status_flag(node_id, &motor_status) != 0 ||
+        zdt_x_read_linear_encoder(node_id, &confirm_raw) != 0 ||
+        (motor_status & 0x02) == 0 ||
+        zdt_x_linear_encoder_error(confirm_raw, target_raw) >
+            ZDT_X_ARM_HOME_VERIFY_TOLERANCE_RAW ||
+        zdt_x_linear_encoder_error(confirm_raw, raw) >
+            ZDT_X_ARM_HOME_VERIFY_STABLE_RAW) {
+        ESP_LOGE(TAG,
+                 "ZDT X arm node=%u software home verify failed: raw=%u "
+                 "confirm=%u target=%u err=%d stable=%d status=0x%02X",
+                 (unsigned)node_id, (unsigned)raw, (unsigned)confirm_raw,
+                 (unsigned)target_raw,
+                 zdt_x_linear_encoder_error(confirm_raw, target_raw),
+                 zdt_x_linear_encoder_error(confirm_raw, raw),
+                 motor_status);
+        return -1;
+    }
+
+    ESP_LOGI(TAG,
+             "ZDT X arm node=%u software parallel home verified raw=%u "
+             "target=%u err=%d",
+             (unsigned)node_id, (unsigned)confirm_raw,
+             (unsigned)target_raw,
+             zdt_x_linear_encoder_error(confirm_raw, target_raw));
+    return 0;
 }
 
 static bool zdt_x_finger_has_reached_target(uint8_t node_id, int32_t position, int32_t tolerance)
@@ -2450,6 +2886,57 @@ static int zdt_x_finish_finger_contact(uint8_t node_id, int32_t position, int32_
     return 0;
 }
 
+static int zdt_x_stop_clearance_release(uint8_t finger_mask, int32_t final_pos[4])
+{
+    uint8_t node_id = 0;
+    if (finger_mask == ZDT_X_WAIT_F2) {
+        node_id = RIGHT_FINGER_NODE_ID;
+    } else if (finger_mask == ZDT_X_WAIT_F4) {
+        node_id = LEFT_FINGER_NODE_ID;
+    } else {
+        ESP_LOGE(TAG, "clearance release received invalid finger mask=0x%02X",
+                 (unsigned)finger_mask);
+        return -1;
+    }
+
+    const int idx = node_id - 1;
+    if (!g_zdt_x_finger_active[idx]) {
+        return 0;
+    }
+    if (!g_zdt_x_finger_forward[idx]) {
+        ESP_LOGE(TAG,
+                 "clearance release node=%u is holding a clamp command; refusing FE stop",
+                 (unsigned)node_id);
+        return -1;
+    }
+
+    if (zdt_x_stop_now(node_id) != 0) {
+        return -1;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    int32_t position = 0;
+    if (zdt_x_read_position_retry(node_id, &position, 3) != 0) {
+        return -1;
+    }
+    g_zdt_x_finger_active[idx] = false;
+    g_zdt_x_finger_contact[idx] = false;
+    g_zdt_x_target_pos[idx] = position;
+    g_zdt_x_target_valid[idx] = true;
+    g_angles[idx] = position;
+    final_pos[idx] = position;
+    if (node_id == RIGHT_FINGER_NODE_ID) {
+        mc.finger_offset[RIGHT] = position - mc.finger_zero[RIGHT];
+    } else {
+        mc.finger_offset[LEFT] = position - mc.finger_zero[LEFT];
+    }
+    ESP_LOGW(TAG,
+             "[motion] clearance release node=%u reached open limit; "
+             "FE stopped and refreshed pos=%ld",
+             (unsigned)node_id, (long)position);
+    return 0;
+}
+
 static bool zdt_x_finger_is_holding_clamp(uint8_t node_id)
 {
     if (!zdt_x_is_finger_node(node_id)) {
@@ -2461,6 +2948,16 @@ static bool zdt_x_finger_is_holding_clamp(uint8_t node_id)
            !g_zdt_x_finger_forward[idx];
 }
 
+static bool zdt_x_finger_has_accepted_contact(uint8_t node_id)
+{
+    if (!zdt_x_is_finger_node(node_id)) {
+        return false;
+    }
+    const int idx = node_id - 1;
+    return g_zdt_x_finger_active[idx] &&
+           g_zdt_x_finger_contact[idx];
+}
+
 static int zdt_x_gripper_sync_start_checked(void)
 {
     /* Broadcast acknowledgements are not deterministic on a shared RS485 bus.
@@ -2469,8 +2966,9 @@ static int zdt_x_gripper_sync_start_checked(void)
     return zdt_x_sync_start();
 }
 
-static int zdt_x_load_target_move_with_profile(uint8_t node_id, int32_t target_pos,
-                                                int32_t speed, int32_t accel)
+static int zdt_x_load_target_move_with_full_profile(uint8_t node_id, int32_t target_pos,
+                                                    int32_t speed, int32_t accel,
+                                                    int32_t decel)
 {
     const int node_index = node_id - 1;
     if (node_index < 0 || node_index >= 4) {
@@ -2504,8 +3002,8 @@ static int zdt_x_load_target_move_with_profile(uint8_t node_id, int32_t target_p
 
     for (int attempt = 1; attempt <= 3; attempt++) {
         int command_result = -1;
-        command_result = zdt_x_send_cd_with_profile(node_id, delta, true, speed, accel,
-                                                    zdt_x_axis_cd_decel(node_id));
+        command_result = zdt_x_send_cd_with_profile(node_id, delta, true,
+                                                    speed, accel, decel);
         if (command_result == 0 && zdt_x_is_finger_node(node_id)) {
             const int idx = node_id - 1;
             g_zdt_x_finger_target_pos[idx] = target_pos;
@@ -2527,6 +3025,13 @@ static int zdt_x_load_target_move_with_profile(uint8_t node_id, int32_t target_p
     ESP_LOGE(TAG, "ZDT X node %d target move failed after retries: current=%ld target=%ld delta=%ld",
              node_id, (long)current_pos, (long)target_pos, (long)delta);
     return -1;
+}
+
+static int zdt_x_load_target_move_with_profile(uint8_t node_id, int32_t target_pos,
+                                               int32_t speed, int32_t accel)
+{
+    return zdt_x_load_target_move_with_full_profile(
+        node_id, target_pos, speed, accel, zdt_x_axis_cd_decel(node_id));
 }
 
 static int zdt_x_load_target_move(uint8_t node_id, int32_t target_pos)
@@ -2625,14 +3130,87 @@ static int zdt_x_verify_gripper_sync_axes_started(const int32_t start_pos[4],
 }
 
 static int32_t zdt_x_scaled_profile_value(int32_t base_value, int32_t delta,
-                                          int32_t reference_delta, int32_t max_value)
+                                           int32_t reference_delta, int32_t max_value)
 {
     if (delta <= 2 || reference_delta <= 0) {
         return max(1, base_value);
     }
-    int64_t scaled = ((int64_t)base_value * delta + reference_delta / 2) /
-                     reference_delta;
+    int64_t scaled = (int64_t)base_value * delta / reference_delta;
     return (int32_t)min(max_value, max(1, (int)scaled));
+}
+
+typedef struct {
+    int32_t reference_delta;
+    int32_t reference_speed;
+    int32_t reference_accel;
+    int32_t reference_decel;
+} zdt_x_sync_profile_t;
+
+static int32_t zdt_x_axis_limit_in_reference_units(int32_t axis_limit,
+                                                   int32_t axis_delta,
+                                                   int32_t reference_delta)
+{
+    if (axis_delta <= 0 || reference_delta <= 0) {
+        return 1;
+    }
+    const int64_t reference_limit =
+        (int64_t)max(1, (int)axis_limit) * reference_delta / axis_delta;
+    if (reference_limit < 1) {
+        return 1;
+    }
+    if (reference_limit > 65535) {
+        return 65535;
+    }
+    return (int32_t)reference_limit;
+}
+
+static int zdt_x_build_synchronized_profile(const int32_t delta[4],
+                                            uint8_t effective_load_mask,
+                                            int32_t requested_speed,
+                                            int32_t requested_accel,
+                                            zdt_x_sync_profile_t *profile)
+{
+    if (delta == NULL || profile == NULL || effective_load_mask == 0) {
+        return -1;
+    }
+
+    int32_t reference_delta = 0;
+    for (int idx = 0; idx < 4; idx++) {
+        if ((effective_load_mask & (1u << idx)) != 0) {
+            reference_delta = max(reference_delta, delta[idx]);
+        }
+    }
+    if (reference_delta <= 2) {
+        return -1;
+    }
+
+    int32_t reference_speed = min(65535, max(1, (int)requested_speed));
+    int32_t reference_accel = min(65535, max(1, (int)requested_accel));
+    int32_t reference_decel = 65535;
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        const int idx = node_id - 1;
+        if ((effective_load_mask & (1u << idx)) == 0 || delta[idx] <= 2) {
+            continue;
+        }
+        reference_speed = min(
+            reference_speed,
+            zdt_x_axis_limit_in_reference_units(
+                zdt_x_axis_cd_speed(node_id), delta[idx], reference_delta));
+        reference_accel = min(
+            reference_accel,
+            zdt_x_axis_limit_in_reference_units(
+                zdt_x_axis_cd_accel(node_id), delta[idx], reference_delta));
+        reference_decel = min(
+            reference_decel,
+            zdt_x_axis_limit_in_reference_units(
+                zdt_x_axis_cd_decel(node_id), delta[idx], reference_delta));
+    }
+
+    profile->reference_delta = reference_delta;
+    profile->reference_speed = max(1, (int)reference_speed);
+    profile->reference_accel = max(1, (int)reference_accel);
+    profile->reference_decel = max(1, (int)reference_decel);
+    return 0;
 }
 
 static int zdt_x_load_synchronized_targets(const int32_t target_pos[4], uint8_t load_mask,
@@ -2680,12 +3258,23 @@ static int zdt_x_load_synchronized_targets(const int32_t target_pos[4], uint8_t 
     if (effective_load_mask == 0) {
         return 0;
     }
-    if (reference_delta <= 2) {
-        reference_delta = 1;
+    zdt_x_sync_profile_t sync_profile = {0};
+    if (zdt_x_build_synchronized_profile(delta, effective_load_mask,
+                                         base_speed, base_accel,
+                                         &sync_profile) != 0) {
+        ESP_LOGE(TAG, "ZDT X synchronized profile build failed mask=0x%02X",
+                 (unsigned)effective_load_mask);
+        return -1;
     }
-
-    base_speed = min(65535, max(1, base_speed));
-    base_accel = min(255, max(1, base_accel));
+    reference_delta = sync_profile.reference_delta;
+    ESP_LOGI(TAG,
+             "ZDT X sync profile ref_delta=%ld speed=%.1fRPM accel=%ldRPM/s "
+             "decel=%ldRPM/s mask=0x%02X",
+             (long)reference_delta,
+             sync_profile.reference_speed / 10.0f,
+             (long)sync_profile.reference_accel,
+             (long)sync_profile.reference_decel,
+             (unsigned)effective_load_mask);
 
     /* Every axis uses CD. Preload sequentially so each RS485 ACK is unambiguous. */
     static const uint8_t preload_order[] = {RIGHT_ARM_NODE_ID, RIGHT_FINGER_NODE_ID,
@@ -2696,16 +3285,23 @@ static int zdt_x_load_synchronized_targets(const int32_t target_pos[4], uint8_t 
         if ((effective_load_mask & (1u << idx)) == 0) {
             continue;
         }
-        int32_t axis_speed = zdt_x_scaled_profile_value(base_speed, delta[idx],
-                                                         reference_delta, 65535);
-        int32_t axis_accel = zdt_x_scaled_profile_value(base_accel, delta[idx],
-                                                         reference_delta, 255);
-        if (zdt_x_is_arm_node((uint8_t)node_id)) {
-            axis_speed = max(axis_speed, ZDT_X_MIN_SYNC_ARM_SPEED_DECI_RPM);
-            axis_accel = max(axis_accel, ZDT_X_MIN_SYNC_ARM_ACCEL_RPM_PER_S);
-        }
-        if (zdt_x_load_target_move_with_profile((uint8_t)node_id, target_pos[idx],
-                                                axis_speed, axis_accel) != 0) {
+        const int32_t axis_speed = zdt_x_scaled_profile_value(
+            sync_profile.reference_speed, delta[idx], reference_delta,
+            zdt_x_axis_cd_speed((uint8_t)node_id));
+        const int32_t axis_accel = zdt_x_scaled_profile_value(
+            sync_profile.reference_accel, delta[idx], reference_delta,
+            zdt_x_axis_cd_accel((uint8_t)node_id));
+        const int32_t axis_decel = zdt_x_scaled_profile_value(
+            sync_profile.reference_decel, delta[idx], reference_delta,
+            zdt_x_axis_cd_decel((uint8_t)node_id));
+        ESP_LOGI(TAG,
+                 "ZDT X sync axis node=%d delta=%ld speed=%.1fRPM "
+                 "accel=%ldRPM/s decel=%ldRPM/s",
+                 node_id, (long)delta[idx], axis_speed / 10.0f,
+                 (long)axis_accel, (long)axis_decel);
+        if (zdt_x_load_target_move_with_full_profile(
+                (uint8_t)node_id, target_pos[idx],
+                axis_speed, axis_accel, axis_decel) != 0) {
             return -1;
         }
     }
@@ -2718,18 +3314,22 @@ static int zdt_x_wait_autonomous_profile(const int32_t start_pos[4],
                                          int32_t base_speed,
                                          int32_t base_accel)
 {
-    /* Keep this estimate aligned with zdt_x_load_synchronized_targets(),
-     * which limits the shared preload acceleration to 255 RPM/s. */
-    base_accel = min(255, max(1, base_accel));
-    int32_t reference_delta = 0;
+    int32_t delta[4] = {0};
     for (int idx = 0; idx < 4; idx++) {
         if ((wait_mask & (1u << idx)) != 0) {
-            reference_delta = max(reference_delta, abs(target_pos[idx] - start_pos[idx]));
+            delta[idx] = abs(target_pos[idx] - start_pos[idx]);
         }
     }
-    if (reference_delta <= 2) {
-        return 0;
+    zdt_x_sync_profile_t sync_profile = {0};
+    if (zdt_x_build_synchronized_profile(delta, wait_mask,
+                                         base_speed, base_accel,
+                                         &sync_profile) != 0) {
+        ESP_LOGE(TAG,
+                 "[motion] autonomous synchronized profile build failed mask=0x%02X",
+                 (unsigned)wait_mask);
+        return -1;
     }
+    const int32_t reference_delta = sync_profile.reference_delta;
 
     float longest_seconds = 0.0f;
     for (uint8_t node_id = 1; node_id <= 4; node_id++) {
@@ -2737,26 +3337,22 @@ static int zdt_x_wait_autonomous_profile(const int32_t start_pos[4],
         if ((wait_mask & (1u << idx)) == 0) {
             continue;
         }
-        const int32_t delta = abs(target_pos[idx] - start_pos[idx]);
-        if (delta <= 2) {
+        const int32_t axis_delta = delta[idx];
+        if (axis_delta <= 2) {
             continue;
         }
 
-        const float scale = (float)delta / (float)reference_delta;
-        int32_t speed_raw = zdt_x_scaled_profile_value(base_speed, delta,
-                                                        reference_delta, 65535);
-        int32_t accel_raw = zdt_x_scaled_profile_value(base_accel, delta,
-                                                        reference_delta, 255);
-        if (zdt_x_is_arm_node(node_id)) {
-            speed_raw = max(speed_raw, ZDT_X_MIN_SYNC_ARM_SPEED_DECI_RPM);
-            accel_raw = max(accel_raw, ZDT_X_MIN_SYNC_ARM_ACCEL_RPM_PER_S);
-        }
-        speed_raw = min(speed_raw, zdt_x_axis_cd_speed(node_id));
-        accel_raw = min(accel_raw, zdt_x_axis_cd_accel(node_id));
-        const int32_t decel_raw = min(zdt_x_axis_cd_decel(node_id),
-                                      max(1, (int)lroundf((float)zdt_x_axis_cd_decel(node_id) * scale)));
+        const int32_t speed_raw = zdt_x_scaled_profile_value(
+            sync_profile.reference_speed, axis_delta, reference_delta,
+            zdt_x_axis_cd_speed(node_id));
+        const int32_t accel_raw = zdt_x_scaled_profile_value(
+            sync_profile.reference_accel, axis_delta, reference_delta,
+            zdt_x_axis_cd_accel(node_id));
+        const int32_t decel_raw = zdt_x_scaled_profile_value(
+            sync_profile.reference_decel, axis_delta, reference_delta,
+            zdt_x_axis_cd_decel(node_id));
 
-        const float distance_rev = (float)delta / (float)ZDT_X_ENCODER_PER_REV;
+        const float distance_rev = (float)axis_delta / (float)ZDT_X_ENCODER_PER_REV;
         const float speed_rev_s = speed_raw / 600.0f;
         const float accel_rev_s2 = accel_raw / 60.0f;
         const float decel_rev_s2 = decel_raw / 60.0f;
@@ -4022,21 +4618,270 @@ void disable_all(void)
     }
 }
 
-int cmd_zero(void)
+static int zdt_x_auto_home_fingers(int32_t home_pos[4],
+                                   const char *profile_name,
+                                   int32_t speed_deci_rpm,
+                                   int32_t accel_rpm_per_s,
+                                   int32_t decel_rpm_per_s)
 {
-    ESP_LOGW(TAG, "ZDT X soft zero: manually place robot at the repeatable gh reference pose before clicking home.");
-    enable_all();
+    const uint8_t finger_nodes[2] = {
+        RIGHT_FINGER_NODE_ID,
+        LEFT_FINGER_NODE_ID,
+    };
+    int32_t start_pos[4] = {0};
+    int32_t progress_anchor[2] = {0};
+    int32_t final_finger_pos[2] = {0};
+    int64_t last_progress_us[2] = {0};
+    bool homed[2] = {false, false};
+    int result = -1;
 
-    int32_t pos[4] = {0};
-    for (int i = 1; i <= 4; i++) {
-        if (cmd_get_pos(i, &pos[i - 1]) != 0) {
-            ESP_LOGE(TAG, "ZDT X soft zero failed: node %d position unreadable", i);
-            return -1;
+    if (home_pos == NULL) {
+        return -1;
+    }
+    profile_name = profile_name != NULL ? profile_name : "unknown";
+    speed_deci_rpm = max(1, (int)speed_deci_rpm);
+    accel_rpm_per_s = max(1, (int)accel_rpm_per_s);
+    decel_rpm_per_s = max(1, (int)decel_rpm_per_s);
+
+    gripper_clear_stop_request();
+    for (int side = 0; side < 2; side++) {
+        const uint8_t node_id = finger_nodes[side];
+        if (zdt_x_set_enable_retry(node_id, true, 3) != 0) {
+            ESP_LOGE(TAG, "[auto-home] failed to enable finger node=%u",
+                     (unsigned)node_id);
+            goto cleanup;
+        }
+    }
+    if (gripper_read_all_positions(start_pos) != 0) {
+        ESP_LOGE(TAG, "[auto-home] failed to read initial motor positions");
+        goto cleanup;
+    }
+
+    ESP_LOGW(TAG,
+             "========== ZDT X GRIPPER AUTO HOME START ==========");
+    ESP_LOGW(TAG,
+             "[auto-home] profile=%s release both fingers at %.1fRPM accel=%ldRPM/s "
+             "decel=%ldRPM/s current=%dmA travel=%d counts timeout=%dms",
+             profile_name,
+             speed_deci_rpm / 10.0f,
+             (long)accel_rpm_per_s,
+             (long)decel_rpm_per_s,
+             ZDT_X_AUTO_HOME_CURRENT_LIMIT_MA,
+             ZDT_X_AUTO_HOME_TRAVEL_COUNTS,
+             ZDT_X_AUTO_HOME_TIMEOUT_MS);
+
+    for (int side = 0; side < 2; side++) {
+        const uint8_t node_id = finger_nodes[side];
+        const int idx = node_id - 1;
+        const int32_t target = start_pos[idx] + ZDT_X_AUTO_HOME_TRAVEL_COUNTS;
+        g_zdt_x_finger_target_pos[idx] = target;
+        g_zdt_x_finger_forward[idx] = true;
+        g_zdt_x_finger_active[idx] = true;
+        g_zdt_x_finger_contact[idx] = false;
+        g_zdt_x_target_pos[idx] = target;
+        g_zdt_x_target_valid[idx] = true;
+        progress_anchor[side] = start_pos[idx];
+        final_finger_pos[side] = start_pos[idx];
+
+        if (zdt_x_send_cd_with_profile_current(
+                node_id,
+                ZDT_X_AUTO_HOME_TRAVEL_COUNTS,
+                true,
+                speed_deci_rpm,
+                accel_rpm_per_s,
+                decel_rpm_per_s,
+                ZDT_X_AUTO_HOME_CURRENT_LIMIT_MA) != 0) {
+            ESP_LOGE(TAG, "[auto-home] failed to preload finger node=%u",
+                     (unsigned)node_id);
+            goto cleanup;
+        }
+    }
+    if (zdt_x_gripper_sync_start_checked() != 0) {
+        ESP_LOGE(TAG, "[auto-home] synchronized finger start failed");
+        goto cleanup;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(ZDT_X_AUTO_HOME_CONTACT_WINDOW_MS));
+    for (int side = 0; side < 2; side++) {
+        const uint8_t node_id = finger_nodes[side];
+        const int idx = node_id - 1;
+        uint8_t status = 0;
+        int32_t observed_pos = 0;
+        if (zdt_x_read_status_flag(node_id, &status) != 0 ||
+            zdt_x_read_position_retry(node_id, &observed_pos, 3) != 0) {
+            ESP_LOGE(TAG, "[auto-home] failed to verify finger node=%u start",
+                     (unsigned)node_id);
+            goto cleanup;
+        }
+        final_finger_pos[side] = observed_pos;
+        if (abs(observed_pos - start_pos[idx]) <
+            ZDT_X_GRIPPER_SYNC_START_MIN_MOTION_COUNTS) {
+            if ((status & 0x02) == 0) {
+                ESP_LOGE(TAG,
+                         "[auto-home] finger node=%u has no initial motion but "
+                         "driver is not stopped; abort without retry",
+                         (unsigned)node_id);
+                goto cleanup;
+            }
+            if (zdt_x_hold_current_position(node_id,
+                                            &final_finger_pos[side]) != 0) {
+                ESP_LOGE(TAG,
+                         "[auto-home] failed to hold finger node=%u already at limit",
+                         (unsigned)node_id);
+                goto cleanup;
+            }
+            homed[side] = true;
+            ESP_LOGW(TAG,
+                     "[auto-home] finger node=%u already at mechanical-open limit: "
+                     "home=%ld",
+                     (unsigned)node_id, (long)final_finger_pos[side]);
         }
     }
 
-    // Treat `gh` as a pure reference pose. Commands `gr`/`gc` will then move to
-    // the saved `1`/`2` targets as offsets relative to this reference.
+    const int64_t start_us = esp_timer_get_time();
+    const int64_t deadline_us =
+        start_us + (int64_t)ZDT_X_AUTO_HOME_TIMEOUT_MS * 1000;
+    last_progress_us[RIGHT] = start_us;
+    last_progress_us[LEFT] = start_us;
+
+    while (esp_timer_get_time() < deadline_us) {
+        if (zdt_x_abort_if_requested("gripper auto home")) {
+            goto cleanup;
+        }
+
+        const int64_t now_us = esp_timer_get_time();
+        for (int side = 0; side < 2; side++) {
+            if (homed[side]) {
+                continue;
+            }
+
+            const uint8_t node_id = finger_nodes[side];
+            const int idx = node_id - 1;
+            uint8_t status = 0;
+            int32_t pos = 0;
+            if (zdt_x_read_status_flag(node_id, &status) != 0 ||
+                zdt_x_read_position_retry(node_id, &pos, 3) != 0) {
+                ESP_LOGE(TAG, "[auto-home] finger node=%u feedback failed",
+                         (unsigned)node_id);
+                goto cleanup;
+            }
+            final_finger_pos[side] = pos;
+            g_angles[idx] = pos;
+
+            const int32_t moved = pos - start_pos[idx];
+            if (moved < -mcfg.zdt_x_min_progress_counts) {
+                ESP_LOGE(TAG,
+                         "[auto-home] finger node=%u moved in clamp direction: start=%ld pos=%ld",
+                         (unsigned)node_id, (long)start_pos[idx], (long)pos);
+                goto cleanup;
+            }
+            if (moved >=
+                ZDT_X_AUTO_HOME_TRAVEL_COUNTS - ZDT_X_AUTO_HOME_TARGET_MARGIN_COUNTS) {
+                ESP_LOGE(TAG,
+                         "[auto-home] finger node=%u reached search bound without detecting the mechanical limit",
+                         (unsigned)node_id);
+                goto cleanup;
+            }
+            if (abs(pos - progress_anchor[side]) >=
+                max(1, (int)mcfg.zdt_x_min_progress_counts)) {
+                progress_anchor[side] = pos;
+                last_progress_us[side] = now_us;
+            }
+
+            const bool stopped = (status & 0x02) != 0;
+            const bool no_progress =
+                now_us - last_progress_us[side] >=
+                (int64_t)ZDT_X_AUTO_HOME_CONTACT_WINDOW_MS * 1000;
+            const bool guard_elapsed =
+                now_us - start_us >=
+                (int64_t)ZDT_X_AUTO_HOME_START_GUARD_MS * 1000;
+            if (guard_elapsed && no_progress) {
+                uint16_t current_ma = 0;
+                const bool have_current =
+                    zdt_x_read_phase_current(node_id, &current_ma) == 0;
+
+                if (zdt_x_hold_current_position(node_id,
+                                                &final_finger_pos[side]) != 0) {
+                    ESP_LOGE(TAG,
+                             "[auto-home] failed to stop finger node=%u at mechanical limit",
+                             (unsigned)node_id);
+                    goto cleanup;
+                }
+                homed[side] = true;
+                ESP_LOGW(TAG,
+                         "[auto-home] finger node=%u limit detected: start=%ld home=%ld travel=%ld current=%umA evidence=%s",
+                         (unsigned)node_id,
+                         (long)start_pos[idx],
+                         (long)final_finger_pos[side],
+                         (long)(final_finger_pos[side] - start_pos[idx]),
+                         have_current ? (unsigned)current_ma : 0U,
+                         stopped ? "no_progress_and_driver_stopped" :
+                                   "no_progress_window");
+            }
+        }
+
+        if (homed[RIGHT] && homed[LEFT]) {
+            if (gripper_read_all_positions(home_pos) != 0) {
+                ESP_LOGE(TAG, "[auto-home] final position read failed");
+                goto cleanup;
+            }
+            result = 0;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(ZDT_X_STALL_POLL_MS));
+    }
+
+    if (result != 0) {
+        ESP_LOGE(TAG,
+                 "[auto-home] timeout: right=%s pos=%ld left=%s pos=%ld",
+                 homed[RIGHT] ? "homed" : "searching",
+                 (long)final_finger_pos[RIGHT],
+                 homed[LEFT] ? "homed" : "searching",
+                 (long)final_finger_pos[LEFT]);
+    }
+
+cleanup:
+    for (int side = 0; side < 2; side++) {
+        int32_t held_pos = 0;
+        const uint8_t node_id = finger_nodes[side];
+        if (!homed[side] &&
+            zdt_x_hold_current_position(node_id, &held_pos) == 0) {
+            final_finger_pos[side] = held_pos;
+        }
+        const int idx = node_id - 1;
+        g_zdt_x_finger_active[idx] = false;
+        g_zdt_x_finger_contact[idx] = false;
+        g_zdt_x_target_pos[idx] = final_finger_pos[side];
+        g_zdt_x_target_valid[idx] = true;
+    }
+
+    if (result == 0) {
+        ESP_LOGW(TAG,
+                 "========== ZDT X GRIPPER AUTO HOME PASS ==========");
+    } else {
+        ESP_LOGE(TAG,
+                 "========== ZDT X GRIPPER AUTO HOME FAIL ==========");
+    }
+    return result;
+}
+
+int cmd_zero(void)
+{
+    int32_t pos[4] = {0};
+    ESP_LOGW(TAG,
+             "ZDT X gh: move both fingers to the mechanical-open limits, then record the new zero reference.");
+    if (zdt_x_auto_home_fingers(pos,
+                                "gh",
+                                ZDT_X_AUTO_HOME_SPEED_DECI_RPM,
+                                ZDT_X_AUTO_HOME_ACCEL_RPM_PER_S,
+                                ZDT_X_AUTO_HOME_DECEL_RPM_PER_S) != 0) {
+        ESP_LOGE(TAG,
+                 "ZDT X gh failed: gripper mechanical-limit homing did not complete");
+        return -1;
+    }
+
+    // The arm pose remains the current gh reference. The finger positions are
+    // the measured mechanical-open limits found by the automatic homing pass.
     mc.arm_zero[RIGHT] = pos[RIGHT_ARM_1];
     mc.finger_zero[RIGHT] = pos[RIGHT_FINGER_2];
     mc.arm_zero[LEFT] = pos[LEFT_ARM_3];
@@ -4054,26 +4899,373 @@ int cmd_zero(void)
     mc.init = true;
     gripper_init_params_if_needed();
     gripper_clear_stop_request();
+    gripper_capture_home_reference(pos, true);
 
-    ESP_LOGI(TAG, "ZDT X soft zero done: arm1=%ld finger2=%ld arm3=%ld finger4=%ld stroke=(f2=%ld,f4=%ld)counts",
+    ESP_LOGI(TAG, "ZDT X automatic gh done: arm1=%ld finger2=%ld arm3=%ld finger4=%ld stroke=(f2=%ld,f4=%ld)counts",
              (long)pos[0], (long)pos[1], (long)pos[2], (long)pos[3],
              (long)mcfg.clamp_offset_f2, (long)mcfg.clamp_offset_f4);
     return 0;
 
 }
 
+bool motion_arm_parallel_zero_is_saved(void)
+{
+    uint16_t right_raw = 0;
+    uint16_t left_raw = 0;
+    return zdt_x_arm_zero_load(&right_raw, &left_raw) == 0;
+}
+
+int motion_arm_save_parallel_zero(void)
+{
+    const uint8_t arm_nodes[2] = {RIGHT_ARM_NODE_ID, LEFT_ARM_NODE_ID};
+    uint16_t raw[2] = {0};
+    int32_t positions[4] = {0};
+
+    ESP_LOGW(TAG, "========== ARM PARALLEL ZERO CALIBRATION START ==========");
+    ESP_LOGW(TAG,
+             "The current node 1/3 shaft angles will become the persistent parallel zero.");
+
+    for (int side = 0; side < 2; side++) {
+        const uint8_t node_id = arm_nodes[side];
+        uint8_t motor_status = 0;
+        uint8_t home_status = 0;
+        if (zdt_x_read_status_flag(node_id, &motor_status) != 0 ||
+            zdt_x_read_home_status(node_id, &home_status) != 0 ||
+            zdt_x_read_linear_encoder(node_id, &raw[side]) != 0) {
+            ESP_LOGE(TAG, "arm zero calibration cannot read node=%u", (unsigned)node_id);
+            return -1;
+        }
+        if ((motor_status & 0x02) == 0) {
+            ESP_LOGE(TAG,
+                     "arm zero calibration refused: node=%u is not stopped status=0x%02X",
+                     (unsigned)node_id, motor_status);
+            return -1;
+        }
+        if ((home_status & 0x03) != 0x03) {
+            ESP_LOGE(TAG,
+                     "arm zero calibration refused: node=%u encoder/calibration not ready status=0x%02X",
+                     (unsigned)node_id, home_status);
+            return -1;
+        }
+    }
+
+    for (int side = 0; side < 2; side++) {
+        if (zdt_x_configure_arm_home(arm_nodes[side]) != 0) {
+            ESP_LOGE(TAG, "arm zero calibration failed to configure node=%u",
+                     (unsigned)arm_nodes[side]);
+            return -1;
+        }
+    }
+    for (int side = 0; side < 2; side++) {
+        if (zdt_x_set_single_turn_zero(arm_nodes[side]) != 0) {
+            ESP_LOGE(TAG,
+                     "arm zero calibration partially failed while saving node=%u; rerun calibration",
+                     (unsigned)arm_nodes[side]);
+            return -1;
+        }
+    }
+    if (zdt_x_arm_zero_save(raw[RIGHT], raw[LEFT]) != 0) {
+        ESP_LOGE(TAG, "arm motor zero saved but ESP32 verification metadata failed");
+        return -1;
+    }
+    if (gripper_read_all_positions(positions) != 0) {
+        ESP_LOGE(TAG, "arm zero calibration final position read failed");
+        return -1;
+    }
+
+    mc.arm_zero[RIGHT] = positions[RIGHT_ARM_1];
+    mc.arm_zero[LEFT] = positions[LEFT_ARM_3];
+    mc.arm_offset[RIGHT] = 0;
+    mc.arm_offset[LEFT] = 0;
+    g_zdt_x_target_pos[RIGHT_ARM_1] = positions[RIGHT_ARM_1];
+    g_zdt_x_target_pos[LEFT_ARM_3] = positions[LEFT_ARM_3];
+    g_zdt_x_target_valid[RIGHT_ARM_1] = true;
+    g_zdt_x_target_valid[LEFT_ARM_3] = true;
+
+    ESP_LOGW(TAG,
+             "ARM PARALLEL ZERO SAVED: node1_raw=%u node3_raw=%u arm1=%ld arm3=%ld",
+             (unsigned)raw[RIGHT], (unsigned)raw[LEFT],
+             (long)positions[RIGHT_ARM_1], (long)positions[LEFT_ARM_3]);
+    ESP_LOGW(TAG, "========== ARM PARALLEL ZERO CALIBRATION PASS ==========");
+    return 0;
+}
+
+int motion_arm_home_parallel(void)
+{
+    const uint8_t arm_nodes[2] = {RIGHT_ARM_NODE_ID, LEFT_ARM_NODE_ID};
+    const int arm_indices[2] = {RIGHT_ARM_1, LEFT_ARM_3};
+    const int finger_indices[2] = {RIGHT_FINGER_2, LEFT_FINGER_4};
+    uint16_t saved_raw[2] = {0};
+    uint16_t selected_raw[2] = {0};
+    int32_t start_pos[4] = {0};
+    int32_t final_pos[4] = {0};
+    int32_t arm_delta_counts[2] = {0};
+    int32_t finger_delta_counts[2] = {0};
+    const bool preserve_runtime_gripper_reference = mc.init;
+
+    if (zdt_x_arm_zero_load(&saved_raw[RIGHT], &saved_raw[LEFT]) != 0) {
+        ESP_LOGE(TAG,
+                 "arm parallel home blocked: no calibration; align both arms and enter arm_zero_save in Monitor");
+        return -1;
+    }
+
+    ESP_LOGW(TAG, "========== ARM PARALLEL HOME START ==========");
+    gripper_clear_stop_request();
+    for (int side = 0; side < 2; side++) {
+        const uint8_t node_id = arm_nodes[side];
+        uint8_t home_status = 0;
+        if (zdt_x_read_home_status(node_id, &home_status) != 0 ||
+            (home_status & 0x03) != 0x03) {
+            ESP_LOGE(TAG, "arm parallel home node=%u encoder/calibration not ready status=0x%02X",
+                     (unsigned)node_id, home_status);
+            goto fail;
+        }
+    }
+
+    if (gripper_read_all_positions(start_pos) != 0) {
+        ESP_LOGE(TAG, "arm parallel home initial position read failed");
+        goto fail;
+    }
+
+    for (int side = 0; side < 2; side++) {
+        uint16_t current_raw = 0;
+        int32_t delta_raw = 0;
+        bool selected_180 = false;
+        if (zdt_x_read_linear_encoder(arm_nodes[side], &current_raw) != 0) {
+            ESP_LOGE(TAG, "arm parallel home cannot read node=%u absolute angle",
+                     (unsigned)arm_nodes[side]);
+            goto fail;
+        }
+
+        selected_raw[side] = zdt_x_select_nearest_parallel_raw(
+            saved_raw[side], current_raw, &delta_raw, &selected_180);
+        if (abs(delta_raw) <= ZDT_X_ARM_HOME_VERIFY_TOLERANCE_RAW) {
+            delta_raw = 0;
+        }
+        arm_delta_counts[side] =
+            zdt_x_linear_encoder_delta_to_position_counts(delta_raw);
+        finger_delta_counts[side] =
+            arm_finger_coupling_offset(side, arm_delta_counts[side]);
+
+        ESP_LOGW(TAG,
+                 "ARM PARALLEL HOME SELECT node=%u current_raw=%u saved_raw=%u "
+                 "target=%s raw=%u delta_raw=%ld arm_delta=%ld "
+                 "finger_compensation=%ld",
+                 (unsigned)arm_nodes[side], (unsigned)current_raw,
+                 (unsigned)saved_raw[side],
+                 selected_180 ? "180deg" : "0deg",
+                 (unsigned)selected_raw[side], (long)delta_raw,
+                 (long)arm_delta_counts[side],
+                 (long)finger_delta_counts[side]);
+    }
+
+    for (int side = 0; side < 2; side++) {
+        int32_t pair_start_pos[4] = {0};
+        int32_t pair_target_pos[4] = {0};
+        int32_t pair_final_pos[4] = {0};
+        uint8_t effective_load_mask = 0;
+        const uint8_t pair_load_mask = side == RIGHT ?
+            (ZDT_X_WAIT_A1 | ZDT_X_WAIT_F2) :
+            (ZDT_X_WAIT_A3 | ZDT_X_WAIT_F4);
+        const uint8_t arm_node_id = arm_nodes[side];
+        const uint8_t finger_node_id = side == RIGHT ?
+            RIGHT_FINGER_NODE_ID : LEFT_FINGER_NODE_ID;
+
+        if (gripper_read_all_positions(pair_start_pos) != 0) {
+            ESP_LOGE(TAG,
+                     "arm parallel home side=%s current position read failed",
+                     side == RIGHT ? "right" : "left");
+            goto fail;
+        }
+        memcpy(pair_target_pos, pair_start_pos, sizeof(pair_target_pos));
+        pair_target_pos[arm_indices[side]] += arm_delta_counts[side];
+        pair_target_pos[finger_indices[side]] += finger_delta_counts[side];
+
+        if (zdt_x_set_enable_retry(arm_node_id, true, 3) != 0 ||
+            zdt_x_set_enable_retry(finger_node_id, true, 3) != 0) {
+            ESP_LOGE(TAG,
+                     "arm parallel home side=%s failed to enable pair nodes=%u/%u",
+                     side == RIGHT ? "right" : "left",
+                     (unsigned)arm_node_id, (unsigned)finger_node_id);
+            goto fail;
+        }
+        if (zdt_x_load_synchronized_targets(
+                pair_target_pos, pair_load_mask,
+                zdt_x_effective_safe_speed(),
+                zdt_x_effective_safe_accel(),
+                pair_start_pos, NULL, &effective_load_mask) != 0) {
+            ESP_LOGE(TAG,
+                     "arm parallel home side=%s synchronized target load failed",
+                     side == RIGHT ? "right" : "left");
+            goto fail;
+        }
+
+        if (effective_load_mask == 0) {
+            ESP_LOGI(TAG,
+                     "arm parallel home side=%s already at selected equivalent zero",
+                     side == RIGHT ? "right" : "left");
+            continue;
+        }
+        if (zdt_x_sync_start() != 0) {
+            ESP_LOGE(TAG,
+                     "arm parallel home side=%s synchronized start failed",
+                     side == RIGHT ? "right" : "left");
+            goto fail;
+        }
+        if (zdt_x_wait_motion_targets_mask_ex(
+                pair_target_pos, ZDT_X_ARM_HOME_TIMEOUT_MS,
+                pair_final_pos, effective_load_mask,
+                false, false, pair_start_pos) != 0) {
+            ESP_LOGE(TAG,
+                     "arm parallel home side=%s strict synchronized move failed",
+                     side == RIGHT ? "right" : "left");
+            goto fail;
+        }
+    }
+
+    if (gripper_read_all_positions(final_pos) != 0) {
+        ESP_LOGE(TAG, "arm parallel home final position read failed");
+        goto fail;
+    }
+    for (int side = 0; side < 2; side++) {
+        if (zdt_x_verify_arm_software_home(
+                arm_nodes[side], selected_raw[side]) != 0) {
+            goto fail;
+        }
+    }
+
+    int32_t preserved_width_offset[2] = {0};
+    if (preserve_runtime_gripper_reference) {
+        preserved_width_offset[RIGHT] = finger_width_offset_from_motor(
+            RIGHT,
+            final_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT],
+            final_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
+        preserved_width_offset[LEFT] = finger_width_offset_from_motor(
+            LEFT,
+            final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT],
+            final_pos[LEFT_ARM_3] - mc.arm_zero[LEFT]);
+    }
+
+    mc.arm_zero[RIGHT] = final_pos[RIGHT_ARM_1];
+    mc.arm_zero[LEFT] = final_pos[LEFT_ARM_3];
+    mc.arm_offset[RIGHT] = 0;
+    mc.arm_offset[LEFT] = 0;
+    if (preserve_runtime_gripper_reference) {
+        mc.finger_zero[RIGHT] = final_pos[RIGHT_FINGER_2] -
+            finger_motor_offset_from_width(
+                RIGHT, preserved_width_offset[RIGHT], 0);
+        mc.finger_zero[LEFT] = final_pos[LEFT_FINGER_4] -
+            finger_motor_offset_from_width(
+                LEFT, preserved_width_offset[LEFT], 0);
+        mc.finger_offset[RIGHT] =
+            final_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT];
+        mc.finger_offset[LEFT] =
+            final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT];
+    }
+    for (int idx = 0; idx < 4; idx++) {
+        g_angles[idx] = final_pos[idx];
+        g_zdt_x_target_pos[idx] = final_pos[idx];
+        g_zdt_x_target_valid[idx] = true;
+    }
+
+    ESP_LOGW(TAG,
+             "ARM PARALLEL HOME PASS: arm1=%ld arm3=%ld target1_raw=%u "
+             "target3_raw=%u preserved_gripper_reference=%d",
+             (long)final_pos[RIGHT_ARM_1], (long)final_pos[LEFT_ARM_3],
+             (unsigned)selected_raw[RIGHT], (unsigned)selected_raw[LEFT],
+             preserve_runtime_gripper_reference ? 1 : 0);
+    ESP_LOGW(TAG, "========== ARM PARALLEL HOME PASS ==========");
+    return 0;
+
+fail:
+    zdt_x_hold_all_axes_current();
+    ESP_LOGE(TAG, "========== ARM PARALLEL HOME FAIL ==========");
+    return -1;
+}
+
 // ----------------------------------- 夹紧、松开魔方 -----------------------------------
 // 移动两个手指
 int two_finger_init(void) 
-{   
+{
+    int32_t home_pos[4] = {0};
+    const int64_t start_us = esp_timer_get_time();
+
     gripper_init_params_if_needed();
-    return gripper_move_and_verify(GRIPPER_ACTION_RELEASE,
-                                   GRIPPER_RESULT_OK_RELEASE,
-                                   GRIPPER_RESULT_FAIL_MOTION_OR_TIMEOUT,
-                                   g_gripper_params.release_verify_window,
-                                   false,
-                                   0,
-                                   0);
+    gripper_reset_status();
+    g_gripper_status.action = GRIPPER_ACTION_RELEASE;
+
+    if (gripper_stop_requested()) {
+        g_gripper_status.result = GRIPPER_RESULT_FAIL_MOTION_OR_TIMEOUT;
+        g_gripper_status.fail_reason = GRIPPER_FAIL_STOP_REQUESTED;
+        gripper_log_status(&g_gripper_status);
+        return -1;
+    }
+    if (!mc.init) {
+        g_gripper_status.result = GRIPPER_RESULT_FAIL_MOTION_OR_TIMEOUT;
+        g_gripper_status.fail_reason = GRIPPER_FAIL_NOT_IDLE;
+        gripper_log_status(&g_gripper_status);
+        return -1;
+    }
+    if (gripper_read_all_positions(g_gripper_status.start_pos) != 0) {
+        g_gripper_status.result = GRIPPER_RESULT_FAIL_MOTION_OR_TIMEOUT;
+        g_gripper_status.fail_reason = GRIPPER_FAIL_POS_READ_FAIL;
+        gripper_log_status(&g_gripper_status);
+        return -1;
+    }
+
+    ESP_LOGW(TAG,
+             "ZDT X gr: release both fingers to their mechanical-open limits");
+    if (zdt_x_auto_home_fingers(
+            home_pos,
+            "gr-motion-cfg",
+            mcfg.zdt_x_finger_cd_max_speed_deci_rpm,
+            mcfg.zdt_x_finger_cd_accel_rpm_per_s,
+            mcfg.zdt_x_finger_cd_decel_rpm_per_s) != 0) {
+        (void)gripper_read_all_positions(g_gripper_status.end_pos);
+        g_gripper_status.elapsed_ms =
+            (esp_timer_get_time() - start_us) / 1000;
+        g_gripper_status.result = GRIPPER_RESULT_FAIL_MOTION_OR_TIMEOUT;
+        g_gripper_status.fail_reason = gripper_stop_requested() ?
+            GRIPPER_FAIL_STOP_REQUESTED : GRIPPER_FAIL_TIMEOUT;
+        gripper_log_status(&g_gripper_status);
+        return -1;
+    }
+
+    /*
+     * The mechanical-open limit is zero gripper width. Preserve the saved arm
+     * origins and remove the current arm/finger coupling from each new finger
+     * origin, so gr remains valid even when the arms are not at parallel home.
+     */
+    mc.arm_offset[RIGHT] = home_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT];
+    mc.arm_offset[LEFT] = home_pos[LEFT_ARM_3] - mc.arm_zero[LEFT];
+    mc.finger_zero[RIGHT] = home_pos[RIGHT_FINGER_2] -
+        finger_motor_offset_from_width(RIGHT, 0, mc.arm_offset[RIGHT]);
+    mc.finger_zero[LEFT] = home_pos[LEFT_FINGER_4] -
+        finger_motor_offset_from_width(LEFT, 0, mc.arm_offset[LEFT]);
+    mc.finger_offset[RIGHT] =
+        home_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT];
+    mc.finger_offset[LEFT] =
+        home_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT];
+
+    for (int i = 0; i < 4; i++) {
+        g_angles[i] = home_pos[i];
+        g_zdt_x_target_pos[i] = home_pos[i];
+        g_zdt_x_target_valid[i] = true;
+    }
+    gripper_capture_home_reference(home_pos, true);
+
+    memcpy(g_gripper_status.end_pos, home_pos,
+           sizeof(g_gripper_status.end_pos));
+    g_gripper_status.target_pos[RIGHT] = home_pos[RIGHT_FINGER_2];
+    g_gripper_status.target_pos[LEFT] = home_pos[LEFT_FINGER_4];
+    g_gripper_status.target_width_mm = gripper_offset_to_width_mm(0);
+    g_gripper_status.end_width_mm = gripper_offset_to_width_mm(0);
+    g_gripper_status.elapsed_ms =
+        (esp_timer_get_time() - start_us) / 1000;
+    g_gripper_status.result = GRIPPER_RESULT_OK_RELEASE;
+    g_gripper_status.fail_reason = GRIPPER_FAIL_NONE;
+    gripper_log_status(&g_gripper_status);
+    return 0;
 }
 
 int two_finger_prepare(void)
@@ -4433,11 +5625,14 @@ static void zdt_x_get_current_motion_target(int32_t target_pos[4])
     target_pos[LEFT_ARM_3]     = mc.arm_zero[LEFT] + mc.arm_offset[LEFT];
 }
 
-static int zdt_x_move_motion_target_with_profile_mask(const int32_t target_pos[4], int32_t final_pos[4],
-                                                      int32_t speed, int32_t accel, uint8_t wait_mask)
+static int zdt_x_move_motion_target_with_profile_mask_policy(const int32_t target_pos[4],
+                                                             int32_t final_pos[4],
+                                                             int32_t speed,
+                                                             int32_t accel,
+                                                             uint8_t wait_mask,
+                                                             bool allow_finger_contact,
+                                                             bool strict_coupled_pair)
 {
-    int32_t start_pos[4] = {0};
-    uint8_t effective_wait_mask = 0;
     if (!zdt_x_motion_target_gripper_phases_are_safe(target_pos, "motion target")) {
         return -1;
     }
@@ -4446,44 +5641,71 @@ static int zdt_x_move_motion_target_with_profile_mask(const int32_t target_pos[4
             return -1;
         }
     }
-    if (zdt_x_load_synchronized_targets(target_pos, wait_mask,
-                                        speed, accel, NULL, start_pos,
-                                        &effective_wait_mask) != 0) {
-        return -1;
-    }
-    if (effective_wait_mask == 0) {
-        memcpy(final_pos, start_pos, sizeof(start_pos));
-        return 0;
-    }
-    if (zdt_x_sync_start() != 0) {
-        return -1;
-    }
-    if (zdt_x_autonomous_motion_enabled()) {
-        if (zdt_x_wait_autonomous_profile(start_pos, target_pos, effective_wait_mask,
-                                          speed, accel) != 0) {
+
+    const int max_attempts = strict_coupled_pair ?
+        ZDT_X_COUPLED_PAIR_RETRY_COUNT + 1 : 1;
+    for (int attempt = 0; attempt < max_attempts; attempt++) {
+        int32_t start_pos[4] = {0};
+        uint8_t effective_wait_mask = 0;
+        if (zdt_x_load_synchronized_targets(target_pos, wait_mask,
+                                            speed, accel, NULL, start_pos,
+                                            &effective_wait_mask) != 0) {
             return -1;
         }
-        memcpy(final_pos, target_pos, sizeof(start_pos));
-        for (int idx = 0; idx < 4; idx++) {
-            g_angles[idx] = target_pos[idx];
+        if (effective_wait_mask == 0) {
+            memcpy(final_pos, start_pos, sizeof(start_pos));
+            return 0;
         }
-        mc.finger_offset[RIGHT] = target_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT];
-        mc.arm_offset[RIGHT]    = target_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT];
-        mc.finger_offset[LEFT]  = target_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT];
-        mc.arm_offset[LEFT]     = target_pos[LEFT_ARM_3] - mc.arm_zero[LEFT];
-        return 0;
-    }
-    if (zdt_x_wait_motion_targets_mask(target_pos, mcfg.zdt_x_motion_timeout_ms,
-                                       final_pos, effective_wait_mask) != 0) {
+        if (zdt_x_sync_start() != 0) {
+            return -1;
+        }
+        if (zdt_x_autonomous_motion_enabled()) {
+            if (zdt_x_wait_autonomous_profile(start_pos, target_pos, effective_wait_mask,
+                                              speed, accel) != 0) {
+                return -1;
+            }
+            memcpy(final_pos, target_pos, sizeof(start_pos));
+            for (int idx = 0; idx < 4; idx++) {
+                g_angles[idx] = target_pos[idx];
+            }
+            mc.finger_offset[RIGHT] = target_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT];
+            mc.arm_offset[RIGHT]    = target_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT];
+            mc.finger_offset[LEFT]  = target_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT];
+            mc.arm_offset[LEFT]     = target_pos[LEFT_ARM_3] - mc.arm_zero[LEFT];
+            return 0;
+        }
+
+        const int wait_result = zdt_x_wait_motion_targets_mask_ex(
+            target_pos, mcfg.zdt_x_motion_timeout_ms,
+            final_pos, effective_wait_mask,
+            allow_finger_contact, strict_coupled_pair, start_pos);
+        if (wait_result == 0) {
+            break;
+        }
         if (gripper_stop_requested()) {
+            zdt_x_hold_all_axes_current();
+            return -1;
+        }
+        if (strict_coupled_pair && wait_result == ZDT_X_WAIT_COUPLED_RETRY &&
+            attempt + 1 < max_attempts) {
+            ESP_LOGW(TAG,
+                     "[motion] coupled pair startup/progress retry %d/%d mask=0x%02X",
+                     attempt + 1, ZDT_X_COUPLED_PAIR_RETRY_COUNT,
+                     (unsigned)effective_wait_mask);
+            if (zdt_x_stop_axes_mask_immediate(effective_wait_mask) != 0) {
+                return -1;
+            }
+            vTaskDelay(pdMS_TO_TICKS(40));
+            continue;
+        }
+        if (!allow_finger_contact) {
+            zdt_x_stop_axes_mask_immediate(effective_wait_mask);
             zdt_x_hold_all_axes_current();
             return -1;
         }
         int32_t relieved_pos[4] = {0};
         if (zdt_x_relieve_stall_load(target_pos, relieved_pos) == 0) {
-            for (int i = 0; i < 4; i++) {
-                final_pos[i] = relieved_pos[i];
-            }
+            memcpy(final_pos, relieved_pos, sizeof(relieved_pos));
         }
         return -1;
     }
@@ -4498,6 +5720,44 @@ static int zdt_x_move_motion_target_with_profile_mask(const int32_t target_pos[4
     mc.finger_offset[LEFT]  = final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT];
     mc.arm_offset[LEFT]     = final_pos[LEFT_ARM_3] - mc.arm_zero[LEFT];
     return 0;
+}
+
+static int zdt_x_move_motion_target_with_profile_mask_ex(const int32_t target_pos[4],
+                                                         int32_t final_pos[4],
+                                                         int32_t speed,
+                                                         int32_t accel,
+                                                         uint8_t wait_mask,
+                                                         bool allow_finger_contact)
+{
+    return zdt_x_move_motion_target_with_profile_mask_policy(
+        target_pos, final_pos, speed, accel, wait_mask,
+        allow_finger_contact, false);
+}
+
+static int zdt_x_move_coupled_pair_with_profile(const int32_t target_pos[4],
+                                                int32_t final_pos[4],
+                                                int32_t speed,
+                                                int32_t accel,
+                                                uint8_t pair_mask)
+{
+    if (pair_mask != (ZDT_X_WAIT_A1 | ZDT_X_WAIT_F2) &&
+        pair_mask != (ZDT_X_WAIT_A3 | ZDT_X_WAIT_F4)) {
+        ESP_LOGE(TAG, "invalid coupled pair mask=0x%02X", (unsigned)pair_mask);
+        return -1;
+    }
+    return zdt_x_move_motion_target_with_profile_mask_policy(
+        target_pos, final_pos, speed, accel, pair_mask,
+        false, true);
+}
+
+static int zdt_x_move_motion_target_with_profile_mask(const int32_t target_pos[4],
+                                                      int32_t final_pos[4],
+                                                      int32_t speed,
+                                                      int32_t accel,
+                                                      uint8_t wait_mask)
+{
+    return zdt_x_move_motion_target_with_profile_mask_ex(
+        target_pos, final_pos, speed, accel, wait_mask, true);
 }
 
 static int zdt_x_move_motion_target_with_profile_mask_open_overlap(const int32_t target_pos[4],
@@ -4608,13 +5868,6 @@ static int zdt_x_move_motion_target(const int32_t target_pos[4], int32_t final_p
                                                  zdt_x_effective_safe_accel());
 }
 
-static int zdt_x_move_motion_target_fast(const int32_t target_pos[4], int32_t final_pos[4])
-{
-    return zdt_x_move_motion_target_with_profile(target_pos, final_pos,
-                                                 zdt_x_effective_fast_speed(),
-                                                 zdt_x_effective_fast_accel());
-}
-
 static int zdt_x_start_motion_target_axes(const int32_t target_pos[4], uint8_t load_mask,
                                           int32_t speed, int32_t accel,
                                           uint8_t *effective_load_mask_out)
@@ -4697,10 +5950,11 @@ static int zdt_x_refine_before_sync_flip(void)
              (long)target_pos[RIGHT_FINGER_2], (long)target_pos[RIGHT_ARM_1],
              (long)target_pos[LEFT_FINGER_4], (long)target_pos[LEFT_ARM_3]);
 
-    if (zdt_x_move_motion_target_with_profile_mask(target_pos, final_pos,
-                                                   ZDT_X_FINAL_CORRECT_SPEED_DECI_RPM,
-                                                   ZDT_X_FINAL_CORRECT_ACCEL_RPM_PER_S,
-                                                   ZDT_X_WAIT_ALL) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            target_pos, final_pos,
+            ZDT_X_FINAL_CORRECT_SPEED_DECI_RPM,
+            ZDT_X_FINAL_CORRECT_ACCEL_RPM_PER_S,
+            ZDT_X_WAIT_ALL, true) != 0) {
         ESP_LOGE(TAG, "ZDT X sync flip pre-refine failed");
         return -1;
     }
@@ -4737,10 +5991,49 @@ static int zdt_x_hold_all_axes_current(void)
     return (ok[RIGHT_FINGER_2] && ok[RIGHT_ARM_1] && ok[LEFT_FINGER_4] && ok[LEFT_ARM_3]) ? 0 : -1;
 }
 
+static int zdt_x_refresh_motion_state_from_positions(const char *context)
+{
+    int32_t current_pos[4] = {0};
+    if (motion_read_positions(current_pos) != 0) {
+        ESP_LOGE(TAG, "[motion] failed to refresh physical motion state before %s",
+                 context != NULL ? context : "motion");
+        return -1;
+    }
+
+    mc.finger_offset[RIGHT] = current_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT];
+    mc.arm_offset[RIGHT]    = current_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT];
+    mc.finger_offset[LEFT]  = current_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT];
+    mc.arm_offset[LEFT]     = current_pos[LEFT_ARM_3] - mc.arm_zero[LEFT];
+    for (int i = 0; i < 4; i++) {
+        g_angles[i] = current_pos[i];
+    }
+
+    const int32_t right_phase = finger_width_offset_from_motor(
+        RIGHT, mc.finger_offset[RIGHT], mc.arm_offset[RIGHT]);
+    const int32_t left_phase = finger_width_offset_from_motor(
+        LEFT, mc.finger_offset[LEFT], mc.arm_offset[LEFT]);
+    ESP_LOGI(TAG,
+             "[motion] physical state refreshed before %s "
+             "pos=(f2=%ld,a1=%ld,f4=%ld,a3=%ld) phase=(right=%ld,left=%ld)",
+             context != NULL ? context : "motion",
+             (long)current_pos[RIGHT_FINGER_2], (long)current_pos[RIGHT_ARM_1],
+             (long)current_pos[LEFT_FINGER_4], (long)current_pos[LEFT_ARM_3],
+             (long)right_phase, (long)left_phase);
+    return 0;
+}
+
 static int zdt_x_execute_motion_cmd_direct(motion_cmd cmd, int32_t error[4])
 {
     int32_t target_pos[4] = {0};
     int32_t final_pos[4] = {0};
+    /*
+     * A keep-side clamp may intentionally overlap with the following action.
+     * Rebase the twist on measured positions before replacing that in-flight
+     * clamp command, otherwise the target can preserve a future clamp phase.
+     */
+    if (zdt_x_refresh_motion_state_from_positions("direct motion") != 0) {
+        return -1;
+    }
     if (zdt_x_get_motion_final_target(cmd, target_pos) != 0) {
         ESP_LOGE(TAG, "ZDT X direct motion target build failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -4756,8 +6049,9 @@ static int zdt_x_execute_motion_cmd_direct(motion_cmd cmd, int32_t error[4])
              (long)target_pos[RIGHT_FINGER_2], (long)target_pos[RIGHT_ARM_1],
              (long)target_pos[LEFT_FINGER_4], (long)target_pos[LEFT_ARM_3]);
 
-    if (zdt_x_move_motion_target_with_profile(target_pos, final_pos,
-                                              profile_speed, profile_accel) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            target_pos, final_pos, profile_speed, profile_accel,
+            ZDT_X_WAIT_ALL, true) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X direct motion failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -4792,6 +6086,52 @@ static int zdt_x_execute_motion_cmd_direct(motion_cmd cmd, int32_t error[4])
 
 static int zdt_x_clamp_side_before_arm_back(int keep_side);
 
+static int zdt_x_unload_open_limit_before_coupled_move(
+    int side, int32_t final_arm_target, int32_t final_pos[4])
+{
+    const int arm_idx = side == RIGHT ? RIGHT_ARM_1 : LEFT_ARM_3;
+    const uint8_t arm_wait_mask = side == RIGHT ? ZDT_X_WAIT_A1 : ZDT_X_WAIT_A3;
+    int32_t lead_target[4] = {0};
+
+    if (motion_read_positions(lead_target) != 0) {
+        ESP_LOGE(TAG,
+                 "ZDT X coupled open-limit unload cannot read side=%s positions",
+                 side == RIGHT ? "right" : "left");
+        return -1;
+    }
+
+    const int32_t start_arm_pos = lead_target[arm_idx];
+    const int32_t remaining = final_arm_target - start_arm_pos;
+    if (abs(remaining) <= mcfg.arm_settle_pos_error) {
+        memcpy(final_pos, lead_target, sizeof(lead_target));
+        return 0;
+    }
+
+    const int32_t lead_magnitude =
+        min(abs(remaining), ZDT_X_COUPLED_OPEN_ARM_LEAD_COUNTS);
+    lead_target[arm_idx] += remaining > 0 ? lead_magnitude : -lead_magnitude;
+
+    ESP_LOGW(TAG,
+             "[motion] coupled open-limit unload side=%s arm_node=%d "
+             "lead=%ld remaining=%ld start=%ld target=%ld",
+             side == RIGHT ? "right" : "left", arm_idx + 1,
+             (long)(lead_target[arm_idx] - start_arm_pos), (long)remaining,
+             (long)start_arm_pos,
+             (long)lead_target[arm_idx]);
+
+    /*
+     * A finger sitting exactly on its mechanical-open limit can terminate its
+     * next CD command before the coupled arm has moved far enough to unload the
+     * stop. Move the arm by one degree first, then start the measured remaining
+     * arm/finger pair. The small lead creates room without replacing the
+     * coupled motion or weakening its progress checks.
+     */
+    return zdt_x_move_motion_target_with_profile_mask_ex(
+        lead_target, final_pos,
+        zdt_x_effective_safe_speed(), zdt_x_effective_safe_accel(),
+        arm_wait_mask, false);
+}
+
 static int zdt_x_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
 {
     int32_t final_target[4] = {0};
@@ -4824,35 +6164,70 @@ static int zdt_x_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
              (long)stage_target[RIGHT_FINGER_2], (long)stage_target[RIGHT_ARM_1],
              (long)stage_target[LEFT_FINGER_4], (long)stage_target[LEFT_ARM_3]);
     uint8_t clearance_open_mask = cmd.left_right == RIGHT ? ZDT_X_WAIT_F4 : ZDT_X_WAIT_F2;
-    if (zdt_x_move_motion_target_fast_with_open_overlap(stage_target, final_pos,
-                                                        clearance_open_mask,
-                                                        clearance_open_mask) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            stage_target, final_pos,
+            zdt_x_effective_fast_speed(), zdt_x_effective_fast_accel(),
+            clearance_open_mask, true) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X staged flip clearance failed: cmd=0x%02X", cmd.cmd);
         return -1;
     }
+    if (zdt_x_stop_clearance_release(clearance_open_mask, final_pos) != 0) {
+        zdt_x_hold_all_axes_current();
+        ESP_LOGE(TAG, "ZDT X staged flip clearance stop failed: cmd=0x%02X", cmd.cmd);
+        return -1;
+    }
 
+    const int free_side = cmd.left_right == RIGHT ? LEFT : RIGHT;
     vTaskDelay(pdMS_TO_TICKS(mcfg.motion_stage_delay_ms));
 
     int32_t arm_stage_target[4] = {0};
     if (cmd.type == TYPE_FLIP_ADJUST) {
         zdt_x_get_current_motion_target(arm_stage_target);
+        const int32_t open_phase = finger_width_offset_from_motor(
+            free_side, mc.finger_offset[free_side], mc.arm_offset[free_side]);
+        const int free_arm_idx =
+            free_side == RIGHT ? RIGHT_ARM_1 : LEFT_ARM_3;
+        if (zdt_x_unload_open_limit_before_coupled_move(
+                free_side, final_target[free_arm_idx], final_pos) != 0) {
+            zdt_x_hold_all_axes_current();
+            ESP_LOGE(TAG,
+                     "ZDT X staged flip coupled open-limit unload failed: cmd=0x%02X",
+                     cmd.cmd);
+            return -1;
+        }
+        zdt_x_get_current_motion_target(arm_stage_target);
         if (cmd.left_right == RIGHT) {
-            arm_stage_target[LEFT_FINGER_4] = final_target[LEFT_FINGER_4];
             arm_stage_target[LEFT_ARM_3] = final_target[LEFT_ARM_3];
+            arm_stage_target[LEFT_FINGER_4] = mc.finger_zero[LEFT] +
+                finger_motor_offset_from_width(
+                    LEFT, open_phase,
+                    arm_stage_target[LEFT_ARM_3] - mc.arm_zero[LEFT]);
         } else {
-            arm_stage_target[RIGHT_FINGER_2] = final_target[RIGHT_FINGER_2];
             arm_stage_target[RIGHT_ARM_1] = final_target[RIGHT_ARM_1];
+            arm_stage_target[RIGHT_FINGER_2] = mc.finger_zero[RIGHT] +
+                finger_motor_offset_from_width(
+                    RIGHT, open_phase,
+                    arm_stage_target[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
         }
 
         ESP_LOGW(TAG,
-                 "[motion] staged flip no-load arm cmd=0x%02X target=(f2=%ld,a1=%ld,f4=%ld,a3=%ld)",
+                 "[motion] staged flip coupled free arm cmd=0x%02X "
+                 "open_phase=%ld target=(f2=%ld,a1=%ld,f4=%ld,a3=%ld)",
                  cmd.cmd,
+                 (long)open_phase,
                  (long)arm_stage_target[RIGHT_FINGER_2], (long)arm_stage_target[RIGHT_ARM_1],
                  (long)arm_stage_target[LEFT_FINGER_4], (long)arm_stage_target[LEFT_ARM_3]);
-        if (zdt_x_move_motion_target_fast(arm_stage_target, final_pos) != 0) {
+        const uint8_t free_pair_wait_mask = free_side == RIGHT ?
+            (ZDT_X_WAIT_F2 | ZDT_X_WAIT_A1) :
+            (ZDT_X_WAIT_F4 | ZDT_X_WAIT_A3);
+        if (zdt_x_move_coupled_pair_with_profile(
+                arm_stage_target, final_pos,
+                zdt_x_effective_fast_speed(),
+                zdt_x_effective_fast_accel(),
+                free_pair_wait_mask) != 0) {
             zdt_x_hold_all_axes_current();
-            ESP_LOGE(TAG, "ZDT X staged flip no-load arm failed: cmd=0x%02X", cmd.cmd);
+            ESP_LOGE(TAG, "ZDT X staged flip coupled free arm failed: cmd=0x%02X", cmd.cmd);
             return -1;
         }
 
@@ -4887,19 +6262,13 @@ static int zdt_x_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
              cmd.cmd,
              (long)arm_stage_target[RIGHT_FINGER_2], (long)arm_stage_target[RIGHT_ARM_1],
              (long)arm_stage_target[LEFT_FINGER_4], (long)arm_stage_target[LEFT_ARM_3]);
-    /*
-     * The clearance finger is already travelling toward its open target.  Once
-     * it reaches the configured overlap point, the active arm may safely
-     * start.  Do not turn that permitted overlap back into a strict settle
-     * requirement by waiting for the clearance finger again in this stage.
-     */
     const uint8_t active_arm_wait_mask = cmd.left_right == RIGHT ?
         (ZDT_X_WAIT_F2 | ZDT_X_WAIT_A1) :
         (ZDT_X_WAIT_F4 | ZDT_X_WAIT_A3);
-    if (zdt_x_move_motion_target_with_profile_mask(arm_stage_target, final_pos,
-                                                   zdt_x_effective_safe_speed(),
-                                                   zdt_x_effective_safe_accel(),
-                                                   active_arm_wait_mask) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            arm_stage_target, final_pos,
+            zdt_x_effective_safe_speed(), zdt_x_effective_safe_accel(),
+            active_arm_wait_mask, true) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X staged flip active arm failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -4910,10 +6279,30 @@ static int zdt_x_execute_flip_cmd_staged(motion_cmd cmd, int32_t error[4])
     }
 
     const int32_t max_direct_finger_error = 2 * FINGER_DIAGNOSTIC_COUNTS_PER_MM;
+    const bool right_active_contact =
+        cmd.left_right == RIGHT &&
+        zdt_x_finger_has_accepted_contact(RIGHT_FINGER_NODE_ID);
+    const bool left_active_contact =
+        cmd.left_right == LEFT &&
+        zdt_x_finger_has_accepted_contact(LEFT_FINGER_NODE_ID);
+    if (right_active_contact && error[RIGHT_FINGER_2] > max_direct_finger_error) {
+        ESP_LOGW(TAG,
+                 "[motion] staged flip active-side contact accepted side=right "
+                 "node=2 target_error=%ld; preserve current-limited clamp",
+                 (long)error[RIGHT_FINGER_2]);
+    }
+    if (left_active_contact && error[LEFT_FINGER_4] > max_direct_finger_error) {
+        ESP_LOGW(TAG,
+                 "[motion] staged flip active-side contact accepted side=left "
+                 "node=4 target_error=%ld; preserve current-limited clamp",
+                 (long)error[LEFT_FINGER_4]);
+    }
     if ((error[RIGHT_FINGER_2] > max_direct_finger_error &&
-         !zdt_x_finger_is_holding_clamp(RIGHT_FINGER_NODE_ID)) ||
+         !zdt_x_finger_is_holding_clamp(RIGHT_FINGER_NODE_ID) &&
+         !right_active_contact) ||
         (error[LEFT_FINGER_4] > max_direct_finger_error &&
-         !zdt_x_finger_is_holding_clamp(LEFT_FINGER_NODE_ID))) {
+         !zdt_x_finger_is_holding_clamp(LEFT_FINGER_NODE_ID) &&
+         !left_active_contact)) {
         ESP_LOGW(TAG,
                  "[motion] ZDT X staged flip finger stall protect: err_f2=%ld err_f4=%ld",
                  (long)error[RIGHT_FINGER_2], (long)error[LEFT_FINGER_4]);
@@ -4969,11 +6358,23 @@ static int zdt_x_execute_flip_cmd_sync(motion_cmd cmd, int32_t error[4])
              (long)stage_target[RIGHT_FINGER_2], (long)stage_target[RIGHT_ARM_1],
              (long)stage_target[LEFT_FINGER_4], (long)stage_target[LEFT_ARM_3]);
     uint8_t clearance_open_mask = cmd.left_right == RIGHT ? ZDT_X_WAIT_F4 : ZDT_X_WAIT_F2;
-    if (zdt_x_move_motion_target_fast_with_open_overlap(stage_target, final_pos,
-                                                        clearance_open_mask,
-                                                        clearance_open_mask) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            stage_target, final_pos,
+            zdt_x_effective_fast_speed(), zdt_x_effective_fast_accel(),
+            clearance_open_mask, true) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X sync flip clearance failed: cmd=0x%02X", cmd.cmd);
+        return -1;
+    }
+    if (zdt_x_stop_clearance_release(clearance_open_mask, final_pos) != 0) {
+        zdt_x_hold_all_axes_current();
+        ESP_LOGE(TAG, "ZDT X sync flip clearance stop failed: cmd=0x%02X", cmd.cmd);
+        return -1;
+    }
+
+    const int free_side = cmd.left_right == RIGHT ? LEFT : RIGHT;
+    if (motion_read_positions(final_pos) != 0) {
+        zdt_x_hold_all_axes_current();
         return -1;
     }
 
@@ -4982,37 +6383,54 @@ static int zdt_x_execute_flip_cmd_sync(motion_cmd cmd, int32_t error[4])
     }
     if (cmd.left_right == RIGHT) {
         int32_t active_delta = final_target[RIGHT_ARM_1] - final_pos[RIGHT_ARM_1];
-        const int32_t held_phase = finger_width_offset_from_motor(
-            RIGHT, mc.finger_offset[RIGHT], mc.arm_offset[RIGHT]);
+        const int32_t active_phase = finger_width_offset_from_motor(
+            RIGHT,
+            final_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT],
+            final_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
+        const int32_t free_phase = finger_width_offset_from_motor(
+            LEFT,
+            final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT],
+            final_pos[LEFT_ARM_3] - mc.arm_zero[LEFT]);
         const int32_t final_arm_offset = final_target[RIGHT_ARM_1] - mc.arm_zero[RIGHT];
         sync_target[RIGHT_ARM_1] = final_target[RIGHT_ARM_1];
         sync_target[RIGHT_FINGER_2] = mc.finger_zero[RIGHT] +
-            finger_motor_offset_from_width(RIGHT, held_phase, final_arm_offset);
+            finger_motor_offset_from_width(RIGHT, active_phase, final_arm_offset);
         sync_target[LEFT_ARM_3] = final_pos[LEFT_ARM_3] - active_delta;
         sync_target[LEFT_FINGER_4] = mc.finger_zero[LEFT] +
-            finger_motor_offset_from_width(LEFT, 0,
+            finger_motor_offset_from_width(LEFT, free_phase,
                                            sync_target[LEFT_ARM_3] - mc.arm_zero[LEFT]);
         ESP_LOGW(TAG,
-                 "[motion] sync flip delta active=right delta=%ld free_delta=%ld",
-                 (long)active_delta, (long)(sync_target[LEFT_ARM_3] - final_pos[LEFT_ARM_3]));
+                 "[motion] sync flip coupled active=right delta=%ld free_delta=%ld "
+                 "phase=(active=%ld,free=%ld)",
+                 (long)active_delta,
+                 (long)(sync_target[LEFT_ARM_3] - final_pos[LEFT_ARM_3]),
+                 (long)active_phase, (long)free_phase);
     } else {
         int32_t active_delta = final_target[LEFT_ARM_3] - final_pos[LEFT_ARM_3];
-        const int32_t held_phase = finger_width_offset_from_motor(
-            LEFT, mc.finger_offset[LEFT], mc.arm_offset[LEFT]);
+        const int32_t active_phase = finger_width_offset_from_motor(
+            LEFT,
+            final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT],
+            final_pos[LEFT_ARM_3] - mc.arm_zero[LEFT]);
+        const int32_t free_phase = finger_width_offset_from_motor(
+            RIGHT,
+            final_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT],
+            final_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
         const int32_t final_arm_offset = final_target[LEFT_ARM_3] - mc.arm_zero[LEFT];
         sync_target[LEFT_ARM_3] = final_target[LEFT_ARM_3];
         sync_target[LEFT_FINGER_4] = mc.finger_zero[LEFT] +
-            finger_motor_offset_from_width(LEFT, held_phase, final_arm_offset);
+            finger_motor_offset_from_width(LEFT, active_phase, final_arm_offset);
         sync_target[RIGHT_ARM_1] = final_pos[RIGHT_ARM_1] - active_delta;
         sync_target[RIGHT_FINGER_2] = mc.finger_zero[RIGHT] +
-            finger_motor_offset_from_width(RIGHT, 0,
+            finger_motor_offset_from_width(RIGHT, free_phase,
                                            sync_target[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
         ESP_LOGW(TAG,
-                 "[motion] sync flip delta active=left delta=%ld free_delta=%ld",
-                 (long)active_delta, (long)(sync_target[RIGHT_ARM_1] - final_pos[RIGHT_ARM_1]));
+                 "[motion] sync flip coupled active=left delta=%ld free_delta=%ld "
+                 "phase=(active=%ld,free=%ld)",
+                 (long)active_delta,
+                 (long)(sync_target[RIGHT_ARM_1] - final_pos[RIGHT_ARM_1]),
+                 (long)active_phase, (long)free_phase);
     }
 
-    int free_side = (cmd.left_right == RIGHT) ? LEFT : RIGHT;
     if (!sync_flip_path_is_safe(final_pos[RIGHT_ARM_1], final_pos[LEFT_ARM_3],
                                 sync_target[RIGHT_ARM_1], sync_target[LEFT_ARM_3],
                                 free_side)) {
@@ -5020,8 +6438,9 @@ static int zdt_x_execute_flip_cmd_sync(motion_cmd cmd, int32_t error[4])
                  "ZDT X sync flip rejected by path safety: active=%s free=%s start=(a1=%ld,a3=%ld) target=(a1=%ld,a3=%ld)",
                  cmd.left_right == RIGHT ? "right" : "left",
                  free_side == RIGHT ? "right" : "left",
-                 (long)final_pos[RIGHT_ARM_1], (long)final_pos[LEFT_ARM_3],
-                 (long)sync_target[RIGHT_ARM_1], (long)sync_target[LEFT_ARM_3]);
+                  (long)final_pos[RIGHT_ARM_1], (long)final_pos[LEFT_ARM_3],
+                  (long)sync_target[RIGHT_ARM_1], (long)sync_target[LEFT_ARM_3]);
+        zdt_x_hold_all_axes_current();
         return -1;
     }
 
@@ -5030,7 +6449,11 @@ static int zdt_x_execute_flip_cmd_sync(motion_cmd cmd, int32_t error[4])
              cmd.cmd,
              (long)sync_target[RIGHT_FINGER_2], (long)sync_target[RIGHT_ARM_1],
              (long)sync_target[LEFT_FINGER_4], (long)sync_target[LEFT_ARM_3]);
-    if (zdt_x_move_motion_target(sync_target, final_pos) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            sync_target, final_pos,
+            zdt_x_effective_safe_speed(),
+            zdt_x_effective_safe_accel(),
+            ZDT_X_WAIT_ALL, true) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X sync flip opposite-arm failed: cmd=0x%02X", cmd.cmd);
         return -1;
@@ -5085,11 +6508,22 @@ static int zdt_x_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
              (long)stage_target[RIGHT_FINGER_2], (long)stage_target[RIGHT_ARM_1],
              (long)stage_target[LEFT_FINGER_4], (long)stage_target[LEFT_ARM_3]);
     uint8_t clearance_open_mask = free_side == RIGHT ? ZDT_X_WAIT_F2 : ZDT_X_WAIT_F4;
-    if (zdt_x_move_motion_target_fast_with_open_overlap(stage_target, final_pos,
-                                                        clearance_open_mask,
-                                                        clearance_open_mask) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            stage_target, final_pos,
+            zdt_x_effective_fast_speed(), zdt_x_effective_fast_accel(),
+            clearance_open_mask, true) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X delayed sync flip clearance failed: cmd=0x%02X", cmd.cmd);
+        return -1;
+    }
+    if (zdt_x_stop_clearance_release(clearance_open_mask, final_pos) != 0) {
+        zdt_x_hold_all_axes_current();
+        ESP_LOGE(TAG, "ZDT X delayed sync flip clearance stop failed: cmd=0x%02X", cmd.cmd);
+        return -1;
+    }
+
+    if (motion_read_positions(final_pos) != 0) {
+        zdt_x_hold_all_axes_current();
         return -1;
     }
 
@@ -5098,32 +6532,52 @@ static int zdt_x_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
     }
     if (active_side == RIGHT) {
         int32_t active_delta = final_target[RIGHT_ARM_1] - final_pos[RIGHT_ARM_1];
-        const int32_t held_phase = finger_width_offset_from_motor(
-            RIGHT, mc.finger_offset[RIGHT], mc.arm_offset[RIGHT]);
+        const int32_t active_phase = finger_width_offset_from_motor(
+            RIGHT,
+            final_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT],
+            final_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
+        const int32_t free_phase = finger_width_offset_from_motor(
+            LEFT,
+            final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT],
+            final_pos[LEFT_ARM_3] - mc.arm_zero[LEFT]);
         const int32_t final_arm_offset = final_target[RIGHT_ARM_1] - mc.arm_zero[RIGHT];
         sync_target[RIGHT_ARM_1] = final_target[RIGHT_ARM_1];
         sync_target[RIGHT_FINGER_2] = mc.finger_zero[RIGHT] +
-            finger_motor_offset_from_width(RIGHT, held_phase, final_arm_offset);
+            finger_motor_offset_from_width(RIGHT, active_phase, final_arm_offset);
         sync_target[LEFT_ARM_3] = (cmd.dir == DIR_180) ?
             calculate_arm_home_equivalent_target(final_pos[LEFT_ARM_3], mc.arm_zero[LEFT]) :
             final_pos[LEFT_ARM_3] - active_delta;
         sync_target[LEFT_FINGER_4] = mc.finger_zero[LEFT] +
-            finger_motor_offset_from_width(LEFT, 0,
+            finger_motor_offset_from_width(LEFT, free_phase,
                                            sync_target[LEFT_ARM_3] - mc.arm_zero[LEFT]);
+        ESP_LOGW(TAG,
+                 "[motion] delayed sync flip coupled active=right "
+                 "phase=(active=%ld,free=%ld)",
+                 (long)active_phase, (long)free_phase);
     } else {
         int32_t active_delta = final_target[LEFT_ARM_3] - final_pos[LEFT_ARM_3];
-        const int32_t held_phase = finger_width_offset_from_motor(
-            LEFT, mc.finger_offset[LEFT], mc.arm_offset[LEFT]);
+        const int32_t active_phase = finger_width_offset_from_motor(
+            LEFT,
+            final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT],
+            final_pos[LEFT_ARM_3] - mc.arm_zero[LEFT]);
+        const int32_t free_phase = finger_width_offset_from_motor(
+            RIGHT,
+            final_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT],
+            final_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
         const int32_t final_arm_offset = final_target[LEFT_ARM_3] - mc.arm_zero[LEFT];
         sync_target[LEFT_ARM_3] = final_target[LEFT_ARM_3];
         sync_target[LEFT_FINGER_4] = mc.finger_zero[LEFT] +
-            finger_motor_offset_from_width(LEFT, held_phase, final_arm_offset);
+            finger_motor_offset_from_width(LEFT, active_phase, final_arm_offset);
         sync_target[RIGHT_ARM_1] = (cmd.dir == DIR_180) ?
             calculate_arm_home_equivalent_target(final_pos[RIGHT_ARM_1], mc.arm_zero[RIGHT]) :
             final_pos[RIGHT_ARM_1] - active_delta;
         sync_target[RIGHT_FINGER_2] = mc.finger_zero[RIGHT] +
-            finger_motor_offset_from_width(RIGHT, 0,
+            finger_motor_offset_from_width(RIGHT, free_phase,
                                            sync_target[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
+        ESP_LOGW(TAG,
+                 "[motion] delayed sync flip coupled active=left "
+                 "phase=(active=%ld,free=%ld)",
+                 (long)active_phase, (long)free_phase);
     }
 
     bool path_safe = false;
@@ -5152,8 +6606,9 @@ static int zdt_x_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
                  "ZDT X delayed sync flip rejected by path safety: active=%s free=%s start=(a1=%ld,a3=%ld) target=(a1=%ld,a3=%ld)",
                  active_side == RIGHT ? "right" : "left",
                  free_side == RIGHT ? "right" : "left",
-                 (long)final_pos[RIGHT_ARM_1], (long)final_pos[LEFT_ARM_3],
-                 (long)sync_target[RIGHT_ARM_1], (long)sync_target[LEFT_ARM_3]);
+                  (long)final_pos[RIGHT_ARM_1], (long)final_pos[LEFT_ARM_3],
+                  (long)sync_target[RIGHT_ARM_1], (long)sync_target[LEFT_ARM_3]);
+        zdt_x_hold_all_axes_current();
         return -1;
     }
 
@@ -5201,9 +6656,10 @@ static int zdt_x_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
     if (zdt_x_autonomous_motion_enabled()) {
         if (effective_wait_mask != 0 &&
             zdt_x_wait_autonomous_profile(autonomous_start, sync_target,
-                                          effective_wait_mask,
-                                          active_profile_speed,
-                                          active_profile_accel) != 0) {
+                                           effective_wait_mask,
+                                           active_profile_speed,
+                                           active_profile_accel) != 0) {
+            zdt_x_hold_all_axes_current();
             return -1;
         }
         memcpy(final_pos, sync_target, sizeof(final_pos));
@@ -5211,23 +6667,21 @@ static int zdt_x_execute_flip_cmd_sync_delayed(motion_cmd cmd, int32_t error[4])
             g_angles[idx] = sync_target[idx];
         }
     } else if (effective_wait_mask != 0 &&
-               zdt_x_wait_motion_targets_mask(sync_target, mcfg.zdt_x_motion_timeout_ms,
-                                              final_pos, effective_wait_mask) != 0) {
-        int32_t relieved_pos[4] = {0};
-        if (zdt_x_relieve_stall_load(sync_target, relieved_pos) == 0) {
-            for (int i = 0; i < 4; i++) {
-                final_pos[i] = relieved_pos[i];
-            }
-        }
+               zdt_x_wait_motion_targets_mask_ex(
+                   sync_target, mcfg.zdt_x_motion_timeout_ms,
+                   final_pos, effective_wait_mask,
+                   true, false, NULL) != 0) {
+        zdt_x_stop_all_axes_immediate();
+        zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X delayed sync flip wait failed: cmd=0x%02X", cmd.cmd);
         return -1;
     }
 
     if (!zdt_x_autonomous_motion_enabled() && motion_read_positions(final_pos) != 0) {
         ESP_LOGE(TAG, "ZDT X delayed sync flip final position refresh failed: cmd=0x%02X", cmd.cmd);
+        zdt_x_hold_all_axes_current();
         return -1;
     }
-
     mc.finger_offset[RIGHT] = final_pos[RIGHT_FINGER_2] - mc.finger_zero[RIGHT];
     mc.arm_offset[RIGHT] = final_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT];
     mc.finger_offset[LEFT] = final_pos[LEFT_FINGER_4] - mc.finger_zero[LEFT];
@@ -5470,11 +6924,22 @@ static int zdt_x_execute_arm_back_cmd(motion_cmd cmd, int32_t error[4])
              (long)target_pos[RIGHT_FINGER_2], (long)target_pos[RIGHT_ARM_1],
              (long)target_pos[LEFT_FINGER_4], (long)target_pos[LEFT_ARM_3]);
     uint8_t preopen_open_mask = cmd.left_right == RIGHT ? ZDT_X_WAIT_F2 : ZDT_X_WAIT_F4;
-    if (zdt_x_move_motion_target_fast_with_open_overlap(target_pos, final_pos,
-                                                        preopen_open_mask,
-                                                        preopen_open_mask) != 0) {
+    if (zdt_x_move_motion_target_with_profile_mask_ex(
+            target_pos, final_pos,
+            zdt_x_effective_fast_speed(), zdt_x_effective_fast_accel(),
+            preopen_open_mask, true) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X arm-back pre-open failed: cmd=0x%02X", cmd.cmd);
+        return -1;
+    }
+    if (zdt_x_stop_clearance_release(preopen_open_mask, final_pos) != 0) {
+        zdt_x_hold_all_axes_current();
+        ESP_LOGE(TAG, "ZDT X arm-back pre-open stop failed: cmd=0x%02X", cmd.cmd);
+        return -1;
+    }
+
+    if (motion_read_positions(final_pos) != 0) {
+        zdt_x_hold_all_axes_current();
         return -1;
     }
 
@@ -5483,25 +6948,40 @@ static int zdt_x_execute_arm_back_cmd(motion_cmd cmd, int32_t error[4])
     for (int i = 0; i < 4; i++) {
         target_pos[i] = final_pos[i];
     }
+    const int32_t open_phase = finger_width_offset_from_motor(
+        cmd.left_right,
+        final_pos[cmd.left_right == RIGHT ? RIGHT_FINGER_2 : LEFT_FINGER_4] -
+            mc.finger_zero[cmd.left_right],
+        final_pos[cmd.left_right == RIGHT ? RIGHT_ARM_1 : LEFT_ARM_3] -
+            mc.arm_zero[cmd.left_right]);
     if (cmd.left_right == RIGHT) {
         target_pos[RIGHT_ARM_1] = calculate_arm_home_equivalent_target(final_pos[RIGHT_ARM_1],
                                                                        mc.arm_zero[RIGHT]);
         target_pos[RIGHT_FINGER_2] = mc.finger_zero[RIGHT] +
-            finger_motor_offset_from_width(RIGHT, 0,
+            finger_motor_offset_from_width(RIGHT, open_phase,
                                            target_pos[RIGHT_ARM_1] - mc.arm_zero[RIGHT]);
     } else {
         target_pos[LEFT_ARM_3] = calculate_arm_home_equivalent_target(final_pos[LEFT_ARM_3],
                                                                       mc.arm_zero[LEFT]);
         target_pos[LEFT_FINGER_4] = mc.finger_zero[LEFT] +
-            finger_motor_offset_from_width(LEFT, 0,
+            finger_motor_offset_from_width(LEFT, open_phase,
                                            target_pos[LEFT_ARM_3] - mc.arm_zero[LEFT]);
     }
 
     ESP_LOGW(TAG,
-             "[motion] ARM_BACK return to gh arm zero target=(f2=%ld,a1=%ld,f4=%ld,a3=%ld)",
+             "[motion] ARM_BACK coupled return to gh arm zero open_phase=%ld "
+             "target=(f2=%ld,a1=%ld,f4=%ld,a3=%ld)",
+             (long)open_phase,
              (long)target_pos[RIGHT_FINGER_2], (long)target_pos[RIGHT_ARM_1],
              (long)target_pos[LEFT_FINGER_4], (long)target_pos[LEFT_ARM_3]);
-    if (zdt_x_move_motion_target_fast(target_pos, final_pos) != 0) {
+    const uint8_t return_pair_mask = cmd.left_right == RIGHT ?
+        (ZDT_X_WAIT_F2 | ZDT_X_WAIT_A1) :
+        (ZDT_X_WAIT_F4 | ZDT_X_WAIT_A3);
+    if (zdt_x_move_coupled_pair_with_profile(
+            target_pos, final_pos,
+            zdt_x_effective_fast_speed(),
+            zdt_x_effective_fast_accel(),
+            return_pair_mask) != 0) {
         zdt_x_hold_all_axes_current();
         ESP_LOGE(TAG, "ZDT X arm-back return failed: cmd=0x%02X", cmd.cmd);
         return -1;

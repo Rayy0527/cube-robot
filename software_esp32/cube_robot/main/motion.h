@@ -18,13 +18,20 @@ void print_pos(void);
 int motion_read_positions(int32_t pos[4]);
 void motion_log_positions(void);
 
-// Record the manually placed arm-zero/finger-open pose as this run's reference.
+// Automatically open both fingers to their mechanical limits and record gh.
 int cmd_zero(void);
+
+// Persist the current node 1/3 single-turn angles as the parallel arm zero.
+int motion_arm_save_parallel_zero(void);
+bool motion_arm_parallel_zero_is_saved(void);
+
+// Return node 1/3 to the saved parallel zero and refresh the runtime arm origin.
+int motion_arm_home_parallel(void);
 
 int motions(const char *actions);
 int motion_run_direct_sequence(const char *actions);
 
-// Move both finger axes to the configured F2/F4 offsets relative to gh.
+// Open both fingers to their mechanical limits and refresh the finger zero.
 int two_finger_init(void);
 int two_finger_prepare(void);
 int two_finger_clamp(void);

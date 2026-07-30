@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_attr.h"
+
 typedef enum {
     MOVE_L = 0, MOVE_LP, MOVE_L2,
     MOVE_R, MOVE_RP, MOVE_R2,
@@ -722,7 +724,7 @@ int cfop_check_formula(const char *formula,
 
 static int self_test_formula(const char *formula, const char *expected_robot)
 {
-    static cfop_formula_check_t check;
+    static EXT_RAM_BSS_ATTR cfop_formula_check_t check;
     int ret = cfop_check_formula(formula, NULL, NULL, &check);
     if (ret != CFOP_OK) {
         return ret;
@@ -740,7 +742,7 @@ static int self_test_formula_with_orientation(const char *formula,
     cfop_orientation_identity(&orientation);
     memcpy(orientation.formula_to_robot, initial_map, 6);
 
-    static cfop_formula_result_t result;
+    static EXT_RAM_BSS_ATTR cfop_formula_result_t result;
     int ret = cfop_adapt_formula(formula, &orientation, &result);
     if (ret != CFOP_OK) {
         return ret;
@@ -790,7 +792,7 @@ int cfop_adapter_self_test(void)
         return ret;
     }
 
-    static cfop_formula_check_t inverse_check;
+    static EXT_RAM_BSS_ATTR cfop_formula_check_t inverse_check;
     ret = cfop_check_formula("R U Rprime Uprime",
                              CFOP_SOLVED_FACELETS,
                              CFOP_SOLVED_FACELETS,
@@ -799,7 +801,7 @@ int cfop_adapter_self_test(void)
         return CFOP_ERR_UNSOLVED;
     }
 
-    static cfop_formula_check_t solved_check;
+    static EXT_RAM_BSS_ATTR cfop_formula_check_t solved_check;
     ret = cfop_check_formula("R U Rprime Uprime U R Uprime Rprime",
                              CFOP_SOLVED_FACELETS,
                              NULL,

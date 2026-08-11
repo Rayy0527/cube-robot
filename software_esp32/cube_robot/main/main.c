@@ -332,7 +332,7 @@ static void print_gripper_shell_help(void)
     ESP_LOGI(TAG, "  x3trap  (X firmware CD trapezoid test: arm ID 3 +360deg then return)");
     ESP_LOGI(TAG, "  x3cfg   (read-only: print saved X firmware configuration for arm ID 3)");
     ESP_LOGI(TAG, "  gset arm_cd_accel|arm_cd_decel|arm_cd_speed|arm_cd_current <value>");
-    ESP_LOGI(TAG, "  gset finger_cd_accel|finger_cd_decel|finger_cd_speed|finger_cd_current <value>");
+    ESP_LOGI(TAG, "  gset finger_cd_accel|finger_cd_decel|finger_cd_speed|finger_clamp_current|finger_release_current <value>");
     ESP_LOGI(TAG, "  gset arm_stall_ms|finger_contact_ms|min_progress|motion_timeout_ms <value>");
 }
 

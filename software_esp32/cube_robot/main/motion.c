@@ -2484,6 +2484,10 @@ static int zdt_x_wait_motion_targets_mask_ex(const int32_t target_pos[4],
             int no_progress_window_ms = final_correction_attempts[idx] > 0 ?
                 min(stall_window_ms, ZDT_X_FINAL_CORRECT_RETRY_WINDOW_MS) :
                 stall_window_ms;
+            if (strict_coupled_pair) {
+                no_progress_window_ms = max(
+                    no_progress_window_ms, (int)mcfg.zdt_x_arm_stall_window_ms);
+            }
             const bool single_finger_release =
                 zdt_x_is_finger_node((uint8_t)node_id) &&
                 g_zdt_x_finger_active[idx] &&
@@ -6195,9 +6199,11 @@ static int zdt_x_restore_coupled_phase_before_retry(
         side, current_pos[finger_idx] - finger_zero,
         current_pos[arm_idx] - arm_zero);
     const int32_t phase_error = abs(desired_phase - current_phase);
+    // This check only gates the abnormal retry path. Allow mild arm drift while
+    // the finger restores phase; normal coupled target checks stay unchanged.
     const int32_t phase_tolerance = max(
         mcfg.arm_settle_pos_error,
-        (int32_t)lroundf(FINGER_DIAGNOSTIC_COUNTS_PER_MM));
+        (int32_t)lroundf(2.0f * FINGER_DIAGNOSTIC_COUNTS_PER_MM));
 
     const int64_t arm_total = llabs((int64_t)target_pos[arm_idx] -
                                     attempt_start_pos[arm_idx]);

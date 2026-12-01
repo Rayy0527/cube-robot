@@ -12,6 +12,7 @@ typedef enum {
 } motion_node_id_t;
 
 void init_rs485(void);
+int zdt_x_initialize_motor_modes(void);
 void enable_all(void);
 void disable_all(void);
 void print_pos(void);

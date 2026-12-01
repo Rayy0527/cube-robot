@@ -4138,8 +4138,9 @@ void motion_task(void *arg)
     }
 #elif ZDT_X_SAFE_TEST_STEP >= 4 && ZDT_X_SAFE_TEST_STEP <= 6
     (void)arg;
-    bool zdt_x_ready = zdt_x_test_id_scan() == 0;
-    ESP_LOGW(TAG, "ZDT_X safe test step 04 ready=%d", zdt_x_ready);
+    bool zdt_x_ready = zdt_x_initialize_motor_modes() == 0 &&
+                       zdt_x_test_id_scan() == 0;
+    ESP_LOGW(TAG, "ZDT X startup motor ready=%d", zdt_x_ready);
     if (zdt_x_ready) {
         ESP_LOGW(TAG,
                  "Power-on full home: arms to saved parallel zero, then fingers to mechanical limits");

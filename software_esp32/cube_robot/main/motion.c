@@ -140,6 +140,13 @@ static const char *TAG = "motion";
 #define ZDT_X_SYNC_FLIP_ACTIVE_DELAY_MS 80
 
 #define ZDT_X_POSITION_MODE_RELATIVE_CURRENT 0x02
+#define ZDT_X_DRIVER_CONFIG_SIZE 37
+#define ZDT_X_CONFIG_CTRL_MODE_INDEX 5
+#define ZDT_X_CONFIG_SERIAL_PORT_INDEX 7
+#define ZDT_X_CONFIG_BAUD_INDEX 22
+#define ZDT_X_CONFIG_CHECKSUM_INDEX 24
+#define ZDT_X_CONFIG_RESPONSE_INDEX 25
+#define ZDT_X_CONFIG_POSITION_SCALE_INDEX 26
 /* With S_PosTDP enabled, X-firmware communication position commands use
  * 0.01-degree units: 90.00 degrees is sent as angle_raw=9000. */
 #define ZDT_X_CD_POSITION_UNITS_PER_DEGREE 100
@@ -1606,29 +1613,29 @@ static int zdt_x_read_position(uint8_t node_id, int32_t *position)
     return 0;
 }
 
-static int zdt_x_verify_node_firmware(uint8_t node_id)
+static int zdt_x_read_option_flags(uint8_t node_id, uint16_t *option_flags)
 {
     const uint8_t cmd[3] = {node_id, ZDT_X_READ_MOTOR_TYPE, ZDT_X_ACK};
-    /* The X42S 0x1A option-status response carries a 16-bit flags word. */
     uint8_t resp[5] = {0};
     if (zdt_x_txrx(cmd, sizeof(cmd), resp, sizeof(resp), ZDT_X_READ_TIMEOUT_MS) != 0) {
         ESP_LOGE(TAG, "ZDT X node %u firmware type read timeout", (unsigned)node_id);
         return -1;
     }
-    const uint16_t option_flags = ((uint16_t)resp[2] << 8) | resp[3];
     if (resp[0] != node_id || resp[1] != ZDT_X_READ_MOTOR_TYPE || resp[4] != ZDT_X_ACK) {
         ESP_LOGE(TAG,
                  "ZDT X node %u firmware type response invalid: %02X %02X %02X %02X %02X; "
                  "the firmware is responding, but this project requires Checksum=0x6B (not XOR/CRC-8/Modbus).",
                  (unsigned)node_id, resp[0], resp[1], resp[2], resp[3], resp[4]);
-        ESP_LOGW(TAG,
-                 "ZDT X node %u option flags=0x%04X: MotType=%s, FwType=%s, CtrlMode=%s, "
-                 "S_PosTDP=%s.",
-                 (unsigned)node_id, option_flags,
-                 (option_flags & 0x01) ? "0.9deg" : "1.8deg",
-                 (option_flags & 0x02) ? "Emm" : "X",
-                 (option_flags & 0x04) ? "closed-loop" : "open-loop",
-                 (option_flags & 0x80) ? "Enable" : "Disable");
+        return -1;
+    }
+    *option_flags = ((uint16_t)resp[2] << 8) | resp[3];
+    return 0;
+}
+
+static int zdt_x_verify_node_firmware(uint8_t node_id)
+{
+    uint16_t option_flags = 0;
+    if (zdt_x_read_option_flags(node_id, &option_flags) != 0) {
         return -1;
     }
 
@@ -3050,6 +3057,126 @@ static int zdt_x_expect_ack(uint8_t node_id, uint8_t code, const uint8_t respons
              "ZDT X node %u %s ACK invalid: %02X %02X %02X %02X",
              (unsigned)node_id, name, response[0], response[1], response[2], response[3]);
     return -1;
+}
+
+static int zdt_x_read_driver_config(uint8_t node_id,
+                                    uint8_t config[ZDT_X_DRIVER_CONFIG_SIZE])
+{
+    const uint8_t cmd[4] = {node_id, 0x42, 0x6C, ZDT_X_ACK};
+    if (zdt_x_txrx(cmd, sizeof(cmd), config, ZDT_X_DRIVER_CONFIG_SIZE,
+                   ZDT_X_READ_TIMEOUT_MS) != 0 ||
+        config[0] != node_id || config[1] != 0x42 ||
+        config[2] != 0x25 || config[3] != 0x18 ||
+        config[ZDT_X_DRIVER_CONFIG_SIZE - 1] != ZDT_X_ACK) {
+        ESP_LOGE(TAG, "ZDT X node %u driver config read failed", (unsigned)node_id);
+        return -1;
+    }
+    return 0;
+}
+
+static int zdt_x_confirm_motor_stopped(uint8_t node_id)
+{
+    const uint8_t cmd[3] = {node_id, 0x35, ZDT_X_ACK};
+    for (int sample = 0; sample < 2; sample++) {
+        uint8_t response[6] = {0};
+        if (zdt_x_txrx(cmd, sizeof(cmd), response, sizeof(response),
+                       ZDT_X_READ_TIMEOUT_MS) != 0 ||
+            response[0] != node_id || response[1] != 0x35 ||
+            response[5] != ZDT_X_ACK) {
+            ESP_LOGE(TAG, "ZDT X node %u speed read failed before mode setup",
+                     (unsigned)node_id);
+            return -1;
+        }
+        const uint16_t speed = ((uint16_t)response[3] << 8) | response[4];
+        if (speed != 0) {
+            ESP_LOGE(TAG, "ZDT X node %u is moving; mode setup refused (speed_raw=%u)",
+                     (unsigned)node_id, (unsigned)speed);
+            return -1;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return 0;
+}
+
+int zdt_x_initialize_motor_modes(void)
+{
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        if (zdt_x_confirm_motor_stopped(node_id) != 0) {
+            return -1;
+        }
+    }
+
+    for (uint8_t node_id = 1; node_id <= 4; node_id++) {
+        const uint8_t firmware_cmd[6] = {node_id, 0xD5, 0x69, 0x00, 0x00, ZDT_X_ACK};
+        uint8_t response[4] = {0};
+        if (zdt_x_txrx(firmware_cmd, sizeof(firmware_cmd), response,
+                       sizeof(response), ZDT_X_READ_TIMEOUT_MS) != 0 ||
+            zdt_x_expect_ack(node_id, 0xD5, response, "firmware mode") != 0) {
+            ESP_LOGE(TAG, "ZDT X node %u X firmware setup failed", (unsigned)node_id);
+            return -1;
+        }
+
+        bool x_firmware_ready = false;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            uint16_t option_flags = 0;
+            if (zdt_x_read_option_flags(node_id, &option_flags) == 0 &&
+                (option_flags & 0x02) == 0) {
+                x_firmware_ready = true;
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (!x_firmware_ready) {
+            ESP_LOGE(TAG, "ZDT X node %u did not enter X firmware", (unsigned)node_id);
+            return -1;
+        }
+
+        uint8_t config[ZDT_X_DRIVER_CONFIG_SIZE] = {0};
+        if (zdt_x_read_driver_config(node_id, config) != 0) {
+            return -1;
+        }
+        if (config[ZDT_X_CONFIG_SERIAL_PORT_INDEX] != 0x02 ||
+            config[ZDT_X_CONFIG_BAUD_INDEX] != 0x05 ||
+            config[ZDT_X_CONFIG_CHECKSUM_INDEX] != 0x00) {
+            ESP_LOGE(TAG,
+                     "ZDT X node %u requires UART, 115200 baud and 0x6B checksum before mode setup",
+                     (unsigned)node_id);
+            return -1;
+        }
+
+        uint8_t setup_cmd[ZDT_X_DRIVER_CONFIG_SIZE];
+        memcpy(setup_cmd, config, sizeof(setup_cmd));
+        setup_cmd[1] = 0x48;
+        setup_cmd[2] = 0xD1;
+        setup_cmd[3] = 0x00;
+        setup_cmd[ZDT_X_CONFIG_CTRL_MODE_INDEX] = 0x01;
+        setup_cmd[12] = 0x00;
+        setup_cmd[13] = 0x00;
+        setup_cmd[ZDT_X_CONFIG_RESPONSE_INDEX] = 0x01;
+        setup_cmd[ZDT_X_CONFIG_POSITION_SCALE_INDEX] = 0x01;
+        memset(response, 0, sizeof(response));
+        if (zdt_x_txrx(setup_cmd, sizeof(setup_cmd), response,
+                       sizeof(response), ZDT_X_READ_TIMEOUT_MS) != 0 ||
+            zdt_x_expect_ack(node_id, 0x48, response, "driver config") != 0 ||
+            zdt_x_read_driver_config(node_id, config) != 0) {
+            ESP_LOGE(TAG, "ZDT X node %u driver mode setup failed", (unsigned)node_id);
+            return -1;
+        }
+
+        if (config[ZDT_X_CONFIG_CTRL_MODE_INDEX] != 0x01 ||
+            config[ZDT_X_CONFIG_SERIAL_PORT_INDEX] != 0x02 ||
+            config[ZDT_X_CONFIG_BAUD_INDEX] != 0x05 ||
+            config[ZDT_X_CONFIG_CHECKSUM_INDEX] != 0x00 ||
+            config[ZDT_X_CONFIG_RESPONSE_INDEX] != 0x01 ||
+            config[ZDT_X_CONFIG_POSITION_SCALE_INDEX] != 0x01 ||
+            zdt_x_verify_node_firmware(node_id) != 0) {
+            ESP_LOGE(TAG, "ZDT X node %u mode setup verification failed", (unsigned)node_id);
+            return -1;
+        }
+        g_zdt_x_firmware_checked[node_id - 1] = true;
+        ESP_LOGI(TAG, "ZDT X node %u mode setup passed", (unsigned)node_id);
+    }
+    return 0;
 }
 
 static uint32_t zdt_x_encoder_delta_to_position_units(int32_t encoder_delta)
